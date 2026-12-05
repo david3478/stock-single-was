@@ -63,7 +63,9 @@ export function placeBuy() {
   const clientOrderId = `q2-${RUN}-${i}`;
   const body = JSON.stringify({ clientOrderId, symbolCode: symbol, side: 'BUY', limitPrice: 1100, quantity: 1 });
   const sentMs = Date.now();
-  const res = http.post(`${BASE}/api/accounts/${account}/orders`, body, ORDER_PARAMS);
+  // 보낸 시각을 헤더로도 싣는다. 앱이 측정 설정을 켰으면 앱 진입까지의 앞단 대기(A0)를 잰다(ADR 0017)
+  const params = Object.assign({}, ORDER_PARAMS, { headers: Object.assign({}, ORDER_PARAMS.headers, { 'X-Client-Sent-Ms': String(sentMs) }) });
+  const res = http.post(`${BASE}/api/accounts/${account}/orders`, body, params);
   let orderId = '-';
   if (res.status === 202) {
     try {

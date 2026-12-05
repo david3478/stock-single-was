@@ -3,10 +3,12 @@ package com.example.stocksinglewas.matching.engine;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeSet;
 
 import org.slf4j.Logger;
@@ -17,6 +19,8 @@ import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Timer;
 
 import com.example.stocksinglewas.global.config.MatchingProperties;
+import com.example.stocksinglewas.global.measure.OrderStageRecorder;
+import com.example.stocksinglewas.global.measure.Stage;
 import com.example.stocksinglewas.order.dao.OrderDao;
 import com.example.stocksinglewas.order.entity.Order;
 import com.example.stocksinglewas.order.entity.OrderStatus;
@@ -60,6 +64,7 @@ public final class SymbolWorker {
     private final Timer confirmTimer;
     // 한 번에 꺼낸 주문 수(배치 크기). 부하에 따라 배치가 얼마나 커지는지 본다
     private final DistributionSummary batchSize;
+    private final OrderStageRecorder recorder;
 
     // 워커 스레드만 쓰고, 감시·메트릭이 다른 스레드에서 읽는다
     private volatile long nextSeq;
@@ -70,7 +75,9 @@ public final class SymbolWorker {
 
     public SymbolWorker(String symbolCode, SymbolQueue queue, OrderBook book, long nextSeq,
                         OrderDao orders, MatchConfirmService confirm, NotificationPushService push,
-                        MatchingProperties props, Timer confirmTimer, DistributionSummary batchSize) {
+                        MatchingProperties props, Timer confirmTimer, DistributionSummary batchSize,
+                        OrderStageRecorder recorder) {
+        this.recorder = recorder;
         this.symbolCode = symbolCode;
         this.queue = queue;
         this.book = book;
@@ -94,7 +101,7 @@ public final class SymbolWorker {
     }
 
     private Outcome doProcess(long orderId) {
-        Optional<Order> found = orders.findById(orderId);
+        Optional<Order> found = recorder.time(Stage.C1, () -> orders.findById(orderId));
         if (found.isEmpty() || found.get().status() != OrderStatus.RECEIVED) {
             return Outcome.SKIPPED;
         }
@@ -120,20 +127,33 @@ public final class SymbolWorker {
     void processBatch(List<Long> orderIds) {
         batchSize.record(orderIds.size());
         busy = true;
+        // 구간 측정(ADR 0017): 배치 하나가 작업 하나다. 처리한 주문은 모두 이 배치의 체결 구간 값을 받는다
+        recorder.beginWork(Stage.C0);
         try {
             doProcessBatch(orderIds);
         } finally {
+            recorder.endWork();
             busy = false;
         }
     }
 
     private void doProcessBatch(List<Long> orderIds) {
-        List<Order> pending = receivedInOrder(orderIds);
+        List<Order> pending = recorder.time(Stage.C1, () -> receivedInOrder(orderIds));
+        if (pending.size() < orderIds.size()) {
+            Set<Long> kept = new HashSet<>();
+            pending.forEach(o -> kept.add(o.id()));
+            orderIds.stream().filter(id -> !kept.contains(id)).forEach(recorder::discardQueued);
+        }
         if (pending.isEmpty()) {
             return;
         }
         if (pending.size() == 1) {
-            processOne(pending.get(0));
+            long id = pending.get(0).id();
+            if (processOne(pending.get(0)) == Outcome.APPLIED) {
+                recorder.flushBatch(List.of(id));
+            } else {
+                recorder.discardQueued(id);
+            }
             return;
         }
 
@@ -152,9 +172,19 @@ public final class SymbolWorker {
             rollback(applied, startSeq);
             log.warn("batch of {} orders on {} failed ({}); processing them one by one",
                     pending.size(), symbolCode, e.toString());
-            pending.forEach(o -> doProcess(o.id()));
+            // 실패한 배치의 구간은 버리고, 주문마다 다시 처리한 구간을 기록한다. 대기열 대기 끝은 처음 꺼낸 때다
+            long dequeuedAt = recorder.workStart();
+            for (Order o : pending) {
+                recorder.beginWork(Stage.C0, dequeuedAt);
+                if (doProcess(o.id()) == Outcome.APPLIED) {
+                    recorder.flushBatch(List.of(o.id()));
+                } else {
+                    recorder.discardQueued(o.id());
+                }
+            }
             return;
         }
+        recorder.flushBatch(pending.stream().map(Order::id).toList());
         push.signal(accountsOf(applied));
     }
 
@@ -222,6 +252,7 @@ public final class SymbolWorker {
                 Timer.Sample sample = Timer.start();
                 try {
                     confirm.confirmBatch(symbolCode, plans);
+                    committed();
                     return;
                 } finally {
                     sample.stop(confirmTimer);
@@ -241,7 +272,9 @@ public final class SymbolWorker {
             try {
                 Timer.Sample sample = Timer.start();
                 try {
-                    return confirm.confirm(symbolCode, plan);
+                    boolean applied = confirm.confirm(symbolCode, plan);
+                    committed();
+                    return applied;
                 } finally {
                     sample.stop(confirmTimer);
                 }
@@ -253,6 +286,12 @@ public final class SymbolWorker {
                 sleep(props.deadlockRetryDelay());
             }
         }
+    }
+
+    /** T2가 커밋되어 돌아온 직후: 커밋 구간(마지막 기록이 끝난 때부터 지금까지)과 커밋 수. */
+    private void committed() {
+        recorder.commitSince(Stage.C2C, Stage.C2B);
+        recorder.committed(OrderStageRecorder.T2);
     }
 
     public long nextSeq() {

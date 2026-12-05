@@ -13,7 +13,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import com.example.stocksinglewas.global.measure.OrderStageRecorder;
+import com.example.stocksinglewas.global.measure.Stage;
 import com.example.stocksinglewas.order.service.OrderIntakeService;
+
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import com.example.stocksinglewas.order.dao.OrderDao;
 import com.example.stocksinglewas.order.dto.PlaceOrderRequest;
 import com.example.stocksinglewas.order.entity.Order;
@@ -46,6 +51,12 @@ class MatchConfirmServiceTest extends MySqlIntegrationTest {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    OrderStageRecorder recorder;
+
+    @Autowired
+    MeterRegistry meters;
 
     TestData db;
     OrderBook book;
@@ -181,6 +192,48 @@ class MatchConfirmServiceTest extends MySqlIntegrationTest {
         MatchPlan plan = planFor(orderId, seq);
         book.apply(plan);
         return plan;
+    }
+
+    // --- 구간 측정(ADR 0017) ---
+
+    long stageCount(Stage stage) {
+        return meters.get("order.stage").tag("stage", stage.name()).timer().count();
+    }
+
+    @Test
+    void 확정하면_커넥션_대기와_계좌_잠금과_기록_구간을_잰다() {
+        rest(SELLER, "s1", SELL, 1_000, 5, 1);
+        long buy = place(BUYER, "b1", BUY, 1_100, 5);
+        MatchPlan plan = planFor(buy, 2);
+        long c0 = stageCount(Stage.C0), lock = stageCount(Stage.C2A), write = stageCount(Stage.C2B);
+
+        recorder.beginWork(Stage.C0);
+        confirm.confirm("AAA", plan);
+        recorder.flushBatch(List.of(buy));
+
+        assertThat(stageCount(Stage.C0)).isEqualTo(c0 + 1);
+        assertThat(stageCount(Stage.C2A)).isEqualTo(lock + 1);
+        assertThat(stageCount(Stage.C2B)).isEqualTo(write + 1);
+    }
+
+    @Test
+    void 배치_확정은_잠금과_기록을_한_번씩_재서_배치의_주문마다_같은_값으로_기록한다() {
+        rest(SELLER, "s1", SELL, 1_000, 5, 1);
+        rest(SELLER2, "s2", SELL, 1_000, 5, 2);
+        long b1 = place(BUYER, "b1", BUY, 1_100, 5);
+        long b2 = place(BUYER, "b2", BUY, 1_100, 5);
+        List<MatchPlan> plans = List.of(planAndApply(b1, 3), planAndApply(b2, 4));
+        Timer lockTimer = meters.get("order.stage").tag("stage", "C2A").timer();
+        long lock = lockTimer.count();
+        long write = stageCount(Stage.C2B);
+
+        recorder.beginWork(Stage.C0);
+        confirm.confirmBatch("AAA", plans);
+        recorder.flushBatch(List.of(b1, b2));
+
+        // 배치에 한 번 잰 값을 두 주문이 하나씩 받는다(값이 같다는 것은 OrderStageRecorderTest에서 검증)
+        assertThat(lockTimer.count()).isEqualTo(lock + 2);
+        assertThat(stageCount(Stage.C2B)).isEqualTo(write + 2);
     }
 
     @Test

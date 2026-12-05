@@ -29,6 +29,9 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.dao.CannotAcquireLockException;
 
 import com.example.stocksinglewas.global.config.MatchingProperties;
+import com.example.stocksinglewas.global.config.MeasureProperties;
+import com.example.stocksinglewas.global.measure.OrderStageRecorder;
+import com.example.stocksinglewas.global.measure.Stage;
 import com.example.stocksinglewas.order.dao.OrderDao;
 import com.example.stocksinglewas.order.entity.Order;
 import com.example.stocksinglewas.order.entity.OrderStatus;
@@ -53,8 +56,10 @@ class SymbolWorkerTest {
     OrderDao orders;
     MatchConfirmService confirm;
     NotificationPushService push;
+    SimpleMeterRegistry meters;
     Timer confirmTimer;
     DistributionSummary batchSize;
+    OrderStageRecorder recorder;
     SymbolQueue queue;
     OrderBook book;
     SymbolWorker worker;
@@ -66,9 +71,10 @@ class SymbolWorkerTest {
         orders = mock(OrderDao.class);
         confirm = mock(MatchConfirmService.class);
         push = mock(NotificationPushService.class);
-        SimpleMeterRegistry meters = new SimpleMeterRegistry();
+        meters = new SimpleMeterRegistry();
         confirmTimer = meters.timer("matching.confirm");
         batchSize = meters.summary("matching.batch.size");
+        recorder = new OrderStageRecorder(meters, new MeasureProperties(false, 10));
         queue = new SymbolQueue(PROPS.queueCapacity());
         book = new OrderBook();
         worker = newWorker(PROPS);
@@ -80,7 +86,7 @@ class SymbolWorkerTest {
     }
 
     SymbolWorker newWorker(MatchingProperties props) {
-        return new SymbolWorker("AAA", queue, book, 10, orders, confirm, push, props, confirmTimer, batchSize);
+        return new SymbolWorker("AAA", queue, book, 10, orders, confirm, push, props, confirmTimer, batchSize, recorder);
     }
 
     void received(long id, long account, Side side, long price, int qty) {
@@ -299,6 +305,72 @@ class SymbolWorkerTest {
 
         assertThat(batchSize.count()).isEqualTo(2);
         assertThat(batchSize.totalAmount()).isEqualTo(4);
+    }
+
+    // --- 구간 측정(ADR 0017) ---
+
+    long stageCount(Stage stage) {
+        return meters.get("order.stage").tag("stage", stage.name()).timer().count();
+    }
+
+    double t2Commits() {
+        return meters.get("db.commits").tag("tx", "T2").counter().count();
+    }
+
+    @Test
+    void 배치를_처리하면_주문마다_대기열_대기와_재조회_구간을_기록하고_T2_커밋을_한_번_센다() {
+        received(2, 200, BUY, 900, 4);
+        received(3, 201, BUY, 900, 6);
+        recorder.enqueued(2);
+        recorder.enqueued(3);
+
+        worker.processBatch(List.of(2L, 3L));
+
+        assertThat(stageCount(Stage.B)).isEqualTo(2);
+        assertThat(stageCount(Stage.C1)).isEqualTo(2);
+        assertThat(t2Commits()).isEqualTo(1.0);
+    }
+
+    @Test
+    void 한_건_처리도_대기열_대기와_재조회_구간을_기록하고_T2_커밋을_센다() {
+        received(2, 200, BUY, 900, 4);
+        recorder.enqueued(2);
+
+        worker.processBatch(List.of(2L));
+
+        assertThat(stageCount(Stage.B)).isEqualTo(1);
+        assertThat(stageCount(Stage.C1)).isEqualTo(1);
+        assertThat(t2Commits()).isEqualTo(1.0);
+    }
+
+    @Test
+    void 이미_처리되어_건너뛴_주문은_구간을_기록하지_않는다() {
+        stored(new Order(2L, 200, "AAA", "c2", BUY, 900, 4, 4, OrderStatus.OPEN, 5L, null));
+        recorder.enqueued(2);
+
+        worker.processBatch(List.of(2L));
+        // 대기열 시각도 지워져, 나중에 다른 작업이 이 주문을 기록해도 대기열 대기가 없다
+        recorder.beginWork(Stage.C0);
+        recorder.flushBatch(List.of(2L));
+
+        assertThat(stageCount(Stage.B)).isZero();
+        assertThat(t2Commits()).isZero();
+    }
+
+    @Test
+    void 배치가_실패해_한_건씩_다시_처리하면_주문마다_그_처리의_구간을_기록한다() {
+        received(2, 200, BUY, 1_000, 4);
+        received(3, 201, BUY, 1_000, 6);
+        recorder.enqueued(2);
+        recorder.enqueued(3);
+        doThrow(new IllegalStateException("db mismatch")).when(confirm).confirmBatch(anyString(), any());
+
+        worker.processBatch(List.of(2L, 3L));
+
+        assertThat(stageCount(Stage.B)).isEqualTo(2);
+        // 실패한 배치의 재조회는 버리고, 한 건씩 다시 읽은 재조회만 주문마다 하나
+        assertThat(stageCount(Stage.C1)).isEqualTo(2);
+        assertThat(t2Commits()).isEqualTo(2.0);
     }
 
     @Test

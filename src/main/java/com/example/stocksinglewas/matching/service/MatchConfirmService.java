@@ -6,6 +6,8 @@ import java.util.TreeSet;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.example.stocksinglewas.global.measure.OrderStageRecorder;
+import com.example.stocksinglewas.global.measure.Stage;
 import com.example.stocksinglewas.notification.service.NotificationWriter;
 import com.example.stocksinglewas.account.service.AccountService;
 import com.example.stocksinglewas.order.dao.OrderDao;
@@ -29,6 +31,7 @@ import com.example.stocksinglewas.matching.engine.MatchPlan;
  * 한 건 확정({@link #confirm}): 워커는 정상 반환한 뒤에만 계획을 호가창에 반영한다(ADR 0007).
  * 배치 확정({@link #confirmBatch}): 워커가 먼저 반영하고, 실패하면 되돌린다(ADR 0016).
  * 워커와 다른 클래스여야 Spring 트랜잭션 프록시가 적용된다.
+ * 구간 측정(ADR 0017): 계좌 잠금 C2a, 기록 C2b. 커밋(C2c)은 프록시 바깥이라 워커가 잰다.
  */
 @Service
 public class MatchConfirmService {
@@ -37,9 +40,11 @@ public class MatchConfirmService {
     private final OrderDao orders;
     private final TradeDao trades;
     private final NotificationWriter notifications;
+    private final OrderStageRecorder recorder;
 
     public MatchConfirmService(AccountService accounts, OrderDao orders, TradeDao trades,
-                               NotificationWriter notifications) {
+                               NotificationWriter notifications, OrderStageRecorder recorder) {
+        this.recorder = recorder;
         this.accounts = accounts;
         this.orders = orders;
         this.trades = trades;
@@ -49,8 +54,8 @@ public class MatchConfirmService {
     /** 확정. 입력 주문이 이미 처리된 상태(중복 전달)면 false. */
     @Transactional
     public boolean confirm(String symbolCode, MatchPlan plan) {
-        accounts.lockForMatching(plan.accountIds());
-        return write(symbolCode, plan);
+        recorder.time(Stage.C2A, () -> accounts.lockForMatching(plan.accountIds()));
+        return recorder.time(Stage.C2B, () -> write(symbolCode, plan));
     }
 
     /**
@@ -63,14 +68,16 @@ public class MatchConfirmService {
     public void confirmBatch(String symbolCode, List<MatchPlan> plans) {
         TreeSet<Long> accountIds = new TreeSet<>();
         plans.forEach(plan -> accountIds.addAll(plan.accountIds()));
-        accounts.lockForMatching(List.copyOf(accountIds));
+        recorder.time(Stage.C2A, () -> accounts.lockForMatching(List.copyOf(accountIds)));
 
-        for (MatchPlan plan : plans) {
-            if (!write(symbolCode, plan)) {
-                throw new IllegalStateException("order " + plan.incoming().orderId()
-                        + " was already processed; rolling back the batch");
+        recorder.time(Stage.C2B, () -> {
+            for (MatchPlan plan : plans) {
+                if (!write(symbolCode, plan)) {
+                    throw new IllegalStateException("order " + plan.incoming().orderId()
+                            + " was already processed; rolling back the batch");
+                }
             }
-        }
+        });
     }
 
     /** 잠금을 잡은 뒤 계획 하나를 기록한다. 입력 주문이 이미 처리됐으면 false. */

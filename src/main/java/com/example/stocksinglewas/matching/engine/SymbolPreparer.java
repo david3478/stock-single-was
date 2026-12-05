@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import com.example.stocksinglewas.global.config.MatchingProperties;
 import com.example.stocksinglewas.global.config.RecoveryProperties;
+import com.example.stocksinglewas.global.measure.OrderStageRecorder;
 import com.example.stocksinglewas.matching.service.MatchConfirmService;
 import com.example.stocksinglewas.notification.service.NotificationPushService;
 import com.example.stocksinglewas.order.dao.OrderDao;
@@ -52,12 +53,14 @@ public class SymbolPreparer {
     private final MatchingProperties props;
     private final RecoveryProperties recovery;
     private final MeterRegistry meters;
+    private final OrderStageRecorder recorder;
     private final Map<String, Engine> engines = new ConcurrentHashMap<>();
     private volatile boolean startupRecovered;
 
     public SymbolPreparer(OrderDao orders, SymbolDao symbols, MatchConfirmService confirm,
                           NotificationPushService push, OrderDispatcher dispatcher, MatchingProperties props,
-                          RecoveryProperties recovery, MeterRegistry meters) {
+                          RecoveryProperties recovery, MeterRegistry meters, OrderStageRecorder recorder) {
+        this.recorder = recorder;
         this.orders = orders;
         this.symbols = symbols;
         this.confirm = confirm;
@@ -114,7 +117,8 @@ public class SymbolPreparer {
                         .tag("symbol", symbolCode).publishPercentileHistogram().register(meters),
                 DistributionSummary.builder("matching.batch.size")
                         .description("orders taken from the queue at once and confirmed together (ADR 0016)")
-                        .tag("symbol", symbolCode).register(meters));
+                        .tag("symbol", symbolCode).register(meters),
+                recorder);
         engines.put(symbolCode, new Engine(queue, worker, restored));
         dispatcher.register(symbolCode, queue);
         worker.start();

@@ -81,12 +81,16 @@
 
 - **히스토그램**: 구간마다 Micrometer 타이머 하나(`order.stage`, 태그 `stage`). 종목 태그는 붙이지 않는다.
   버킷은 1ms ~ 60초. `/actuator/prometheus`로 노출한다. 항상 켠다.
-- **A0의 실시간 값**: k6가 요청 헤더에 보낸 시각(epoch ms)을 싣고, 앱이 진입 시각과의 차를 기록한다.
+- **A0의 실시간 값**: k6가 요청 헤더(`X-Client-Sent-Ms`)에 보낸 시각(epoch ms)을 싣고, 앱이 진입 시각과의 차를 기록한다.
   이 헤더는 측정 설정이 켜졌을 때만 읽는다. 두 서버의 시계를 chrony로 맞추고 측정 전후 `chronyc tracking`을 남긴다.
 - **전수 요청 기록**: 측정 설정이 켜지면 **모든 주문**의 구간별 시작·끝 시각(epoch μs)을 메모리에 모은다.
   - 설정 `trading.measure.trace-enabled`, 기본 꺼짐.
   - 상한 20만 건. 넘으면 기록을 멈추고 넘은 건수를 지표로 남긴다.
   - 측정이 끝나면 관리 포트의 엔드포인트로 CSV를 내보내고 비운다. 측정 중에는 파일을 쓰지 않는다.
+    `GET /actuator/ordertrace`(상태), `POST`(컨테이너 안 `trading.measure.export-dir`에 `order-trace-<epoch ms>.csv`로 쓰기), `DELETE`(비우기).
+  - CSV는 구간 한 줄씩이다: `order_id,account_id,client_order_id,symbol,batch_size,stage,start_us,end_us,net_us`.
+    시작·끝은 호출 그대로라 A1·C0(커넥션 대기) 줄이 A2·A3·C1 등의 막대 안에 겹친다. `net_us`는 안의 커넥션 대기를 뺀 값이고 히스토그램 값과 같다.
+    A1·C0은 주문 하나에 여러 줄일 수 있다(히스토그램은 그 합계).
   - 주문번호가 생기기 전 구간(A0~A4)은 요청 단위로 들고 있다가 INSERT 뒤 주문번호에 붙인다.
   - 예열 구간은 앱이 구분하지 않는다. 분석에서 k6 `START` 기준으로 뺀다.
 - **E2E**: 지금처럼 k6 기록(보낸 시각, clientOrderId)과 수집기 기록(주문번호, 받은 시각)을 DB `orders`로 이어 측정 뒤 계산한다.

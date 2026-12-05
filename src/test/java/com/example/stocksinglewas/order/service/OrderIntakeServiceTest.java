@@ -12,7 +12,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -26,7 +28,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import com.example.stocksinglewas.global.exception.OrderRejectedException;
+import com.example.stocksinglewas.global.measure.OrderStageRecorder;
+import com.example.stocksinglewas.global.measure.Stage;
 import com.example.stocksinglewas.order.dto.PlaceOrderRequest;
+
+import io.micrometer.core.instrument.MeterRegistry;
 import com.example.stocksinglewas.order.entity.Side;
 import com.example.stocksinglewas.matching.engine.OrderDispatcher;
 import com.example.stocksinglewas.global.exception.OrderRejectedException.Reason;
@@ -51,6 +57,12 @@ class OrderIntakeServiceTest extends MySqlIntegrationTest {
 
     @MockitoBean
     OrderDispatcher dispatcher;
+
+    @Autowired
+    OrderStageRecorder recorder;
+
+    @Autowired
+    MeterRegistry meters;
 
     @BeforeEach
     void seed() {
@@ -89,6 +101,40 @@ class OrderIntakeServiceTest extends MySqlIntegrationTest {
 
     int orderCount() {
         return jdbc.queryForObject("SELECT COUNT(*) FROM orders", Integer.class);
+    }
+
+    // --- 구간 측정(ADR 0017) ---
+
+    long stageCount(Stage stage) {
+        return meters.get("order.stage").tag("stage", stage.name()).timer().count();
+    }
+
+    @Test
+    void 접수하면_커넥션_대기부터_T1_커밋까지_구간을_기록하고_T1_커밋을_센다() {
+        Map<Stage, Long> before = new EnumMap<>(Stage.class);
+        for (Stage s : List.of(Stage.A1, Stage.A2, Stage.A3, Stage.A4, Stage.A5, Stage.A6)) {
+            before.put(s, stageCount(s));
+        }
+        double commits = meters.get("db.commits").tag("tx", "T1").counter().count();
+
+        recorder.beginWork(Stage.A1);
+        intake.receive(ACCOUNT, order("m1", BUY, 1_000, 1));
+        recorder.flushRequest();
+
+        before.forEach((s, n) -> assertThat(stageCount(s)).as(s.name()).isEqualTo(n + 1));
+        assertThat(meters.get("db.commits").tag("tx", "T1").counter().count()).isEqualTo(commits + 1);
+    }
+
+    @Test
+    void 거절된_접수는_구간을_기록하지_않는다() {
+        long a2 = stageCount(Stage.A2);
+
+        recorder.beginWork(Stage.A1);
+        assertRejected(() -> intake.receive(ACCOUNT, new PlaceOrderRequest("m2", "NEW", BUY, 1_000, 1)),
+                Reason.SYMBOL_NOT_TRADABLE);
+        recorder.flushRequest();
+
+        assertThat(stageCount(Stage.A2)).isEqualTo(a2);
     }
 
     // --- 성공 ---

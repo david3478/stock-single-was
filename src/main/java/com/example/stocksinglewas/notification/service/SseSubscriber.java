@@ -1,6 +1,7 @@
 package com.example.stocksinglewas.notification.service;
 
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -24,6 +25,8 @@ final class SseSubscriber {
     final AtomicBoolean scheduled = new AtomicBoolean();
     final AtomicBoolean dirty = new AtomicBoolean();
     final AtomicBoolean heartbeatDue = new AtomicBoolean();
+    /** 아직 처리하지 않은 첫 알림 신호의 시각(nanoTime). 0이면 신호 없음. 송신 대기(D1) 측정용(ADR 0017) */
+    final AtomicLong signaledAt = new AtomicLong();
     volatile boolean closed;
     long lastEventId;
     /** 구독 직후 밀린 알림을 다 보냈다는 표시(:replayed)를 아직 보내지 않았다. lastEventId처럼 scheduled를 잡은 스레드만 쓴다. */

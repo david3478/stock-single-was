@@ -20,7 +20,9 @@ import org.mockito.InOrder;
 import org.springframework.boot.health.contributor.Status;
 
 import com.example.stocksinglewas.global.config.MatchingProperties;
+import com.example.stocksinglewas.global.config.MeasureProperties;
 import com.example.stocksinglewas.global.config.RecoveryProperties;
+import com.example.stocksinglewas.global.measure.OrderStageRecorder;
 import com.example.stocksinglewas.matching.service.MatchConfirmService;
 import com.example.stocksinglewas.notification.service.NotificationPushService;
 import com.example.stocksinglewas.order.dao.OrderDao;
@@ -30,6 +32,8 @@ import com.example.stocksinglewas.order.entity.Side;
 import com.example.stocksinglewas.symbol.dao.SymbolDao;
 import com.example.stocksinglewas.symbol.entity.Symbol;
 import com.example.stocksinglewas.symbol.entity.SymbolStatus;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 /**
  * 종목체결준비기: 기동 복구(ADR 0008, 0013). 대기 주문을 정해진 건수씩 이어서 읽어 호가창을 만들고,
@@ -52,7 +56,10 @@ class SymbolPreparerTest {
         when(orders.findReceivedIds(anyString(), anyInt())).thenReturn(List.of());
         preparer = new SymbolPreparer(orders, symbols, mock(MatchConfirmService.class),
                 mock(NotificationPushService.class), new OrderDispatcher(), MATCHING, RECOVERY,
-                new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+                new SimpleMeterRegistry(),
+                new OrderStageRecorder(
+                        new SimpleMeterRegistry(),
+                        new MeasureProperties(false, 10)));
     }
 
     @AfterEach

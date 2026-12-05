@@ -19,6 +19,7 @@ import com.example.stocksinglewas.account.dao.AccountDao;
 import com.example.stocksinglewas.global.config.NotificationConfig;
 import com.example.stocksinglewas.global.config.NotificationProperties;
 import com.example.stocksinglewas.global.exception.NotFoundException;
+import com.example.stocksinglewas.global.measure.OrderStageRecorder;
 import com.example.stocksinglewas.notification.dao.NotificationDao;
 import com.example.stocksinglewas.notification.dto.NotificationView;
 
@@ -52,12 +53,14 @@ public class NotificationPushService {
     private final Executor sender;
     private final NotificationProperties props;
     private final Counter rejected;
+    private final OrderStageRecorder recorder;
     private final AtomicLong rejectedSinceLog = new AtomicLong();
     private final AtomicLong lastRejectionLog = new AtomicLong(System.nanoTime() - REJECTION_LOG_INTERVAL_NANOS);
 
     public NotificationPushService(SseEmitterRegistry registry, NotificationDao notifications, AccountDao accounts,
                                    @Qualifier(NotificationConfig.SSE_SENDER_EXECUTOR) Executor sender,
-                                   NotificationProperties props, MeterRegistry meters) {
+                                   NotificationProperties props, MeterRegistry meters, OrderStageRecorder recorder) {
+        this.recorder = recorder;
         this.registry = registry;
         this.notifications = notifications;
         this.accounts = accounts;
@@ -85,8 +88,11 @@ public class NotificationPushService {
 
     /** 전송예약. T2 커밋 후 체결 워커가 부른다. 호출 스레드에서는 DB 조회도 전송도 하지 않는다. */
     public void signal(Collection<Long> accountIds) {
+        long now = recorder.now();
         for (long accountId : accountIds) {
             for (SseSubscriber subscriber : registry.subscribers(accountId)) {
+                // 송신 대기(D1)는 처리되지 않은 첫 신호부터 잰다. 이미 신호가 있으면 그 시각을 둔다
+                subscriber.signaledAt.compareAndSet(0, now);
                 subscriber.dirty.set(true);
                 trySchedule(subscriber);
             }
@@ -149,13 +155,21 @@ public class NotificationPushService {
         }
     }
 
+    /** 구간 측정(ADR 0017): 송신 대기 D1(신호 → 여기 시작), 알림 조회 D2, SSE 쓰기 D3을 알림마다 기록한다. */
     private void sendMissed(SseSubscriber subscriber) throws IOException {
+        long signaled = subscriber.signaledAt.getAndSet(0);
+        long drainStart = recorder.now();
         List<NotificationView> page;
         do {
+            long queryStart = recorder.now();
             page = notifications.findAfter(subscriber.accountId, subscriber.lastEventId, props.replayBatchSize());
+            long queryEnd = recorder.now();
             for (NotificationView n : page) {
+                long sendStart = recorder.now();
                 registry.send(subscriber, n);
                 subscriber.lastEventId = n.id();
+                recorder.notificationSent(n.orderId(), subscriber.accountId, signaled, drainStart,
+                        queryStart, queryEnd, sendStart, recorder.now());
             }
         } while (page.size() == props.replayBatchSize());
     }
