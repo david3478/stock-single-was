@@ -16,7 +16,7 @@
         "name": "run",
         "label": "측정 회차(E2E)",
         "type": "query",
-        "datasource": { "type": "prometheus", "uid": "prom" },
+        "datasource": { "type": "prometheus", "uid": "prom-e2e" },
         "query": { "query": "label_values(qas2_e2e_p99_seconds, run)", "refId": "run" },
         "definition": "label_values(qas2_e2e_p99_seconds, run)",
         "refresh": 2,
@@ -35,7 +35,7 @@
       "title": "E2E p99·p50 (측정 후 계산, 기준 0.3초)",
       "description": "주문 제출(k6) → 체결 알림 수신(SSE 수집기). 1초 단위, 보낸 시각 기준. 실패는 60초로 둔다. 측정이 끝난 뒤 e2e-backfill.sh가 넣는다. 실시간 값이 아니다.",
       "gridPos": { "x": 0, "y": 0, "w": 16, "h": 9 },
-      "datasource": { "type": "prometheus", "uid": "prom" },
+      "datasource": { "type": "prometheus", "uid": "prom-e2e" },
       "targets": [
         { "refId": "A", "expr": "qas2_e2e_p99_seconds{run=~\"$run\"}", "legendFormat": "p99 {{run}} (배치 {{batch}})" },
         { "refId": "B", "expr": "qas2_e2e_p50_seconds{run=~\"$run\"}", "legendFormat": "p50 {{run}} (배치 {{batch}})" }
@@ -56,7 +56,7 @@
       "title": "300ms 초과 비율·실패 건수 (측정 후 계산)",
       "description": "1초 동안 보낸 판정 대상 주문 중 300ms 안에 체결 알림을 받지 못한 비율(실패 포함), 그리고 알림을 받지 못한 건수.",
       "gridPos": { "x": 16, "y": 0, "w": 8, "h": 9 },
-      "datasource": { "type": "prometheus", "uid": "prom" },
+      "datasource": { "type": "prometheus", "uid": "prom-e2e" },
       "targets": [
         { "refId": "A", "expr": "qas2_e2e_over300_ratio{run=~\"$run\"}", "legendFormat": "초과 비율 {{run}}" },
         { "refId": "B", "expr": "qas2_e2e_failures{run=~\"$run\"}", "legendFormat": "실패 {{run}}" }

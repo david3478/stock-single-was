@@ -38,9 +38,12 @@ bg "docker run -i --rm -e MYSQL_PWD mysql:8.4 mysql -h $DB_HOST -ussw -N < $OUT/
 # JFR(JDK 내장 프로파일러): 예열 뒤 PROFILE_S초. 앱 이미지는 JRE라 jcmd가 없어서, JDK 컨테이너가 앱과 PID 공간을 공유해 붙는다.
 # 붙는 데 쓰는 파일(/tmp/.java_pid1)이 양쪽에 보이도록 앱 컨테이너 파일 시스템(overlay2 merged)의 /tmp를 연결하고, 앱과 같은 uid:gid(999)로 실행한다.
 # profile 설정: 10ms마다 실행 중인 메서드 표본(CPU를 쓴 코드), 소켓 읽기·스레드 대기(park)·락 대기 이벤트(DB 응답·커넥션 풀 대기)
-JCMD="docker run --rm --pid=container:$APP -v $(docker inspect -f "{{.GraphDriver.Data.MergedDir}}" $APP)/tmp:/tmp -u 999:999 eclipse-temurin:21-jdk jcmd 1"
-bg "sleep $PROFILE_DELAY; $JCMD JFR.start name=diag settings=profile duration=${PROFILE_S}s filename=/tmp/diag.jfr > $OUT/jfr-start.txt 2>&1;
-    sleep $((PROFILE_S + 3)); docker cp $APP:/tmp/diag.jfr $OUT/diag.jfr"
+# PROFILE_S=0이면 녹화하지 않는다(비교 측정: 프로파일러 부담을 빼고 잰다, ADR 0017)
+if [ "$PROFILE_S" -gt 0 ]; then
+  JCMD="docker run --rm --pid=container:$APP -v $(docker inspect -f "{{.GraphDriver.Data.MergedDir}}" $APP)/tmp:/tmp -u 999:999 eclipse-temurin:21-jdk jcmd 1"
+  bg "sleep $PROFILE_DELAY; $JCMD JFR.start name=diag settings=profile duration=${PROFILE_S}s filename=/tmp/diag.jfr > $OUT/jfr-start.txt 2>&1;
+      sleep $((PROFILE_S + 3)); docker cp $APP:/tmp/diag.jfr $OUT/diag.jfr"
+fi
 # 앱 지표 파일은 기록이 끝나면 꺼낸다
 bg "sleep $((DURATION + 3)); docker cp $APP:/tmp/prom-1s.txt $OUT/prom-1s.txt"
 echo "app-diag started $(date -u +%T) out=$OUT duration=${DURATION}s java_pid=$JPID"

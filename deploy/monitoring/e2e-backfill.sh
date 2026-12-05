@@ -17,12 +17,13 @@ out="$here/backfill/e2e-$RUN.om"
 { echo "SET @run = '$RUN', @batch = '$BATCH';"; cat "$here/e2e.sql"; } | $MYSQL --default-character-set=utf8mb4 -N -B -r > "$out"
 echo "seconds: $(grep -c '^qas2_e2e_p99_seconds' "$out")  file: $out"
 
-# promtool은 Prometheus 이미지에 있다. 블록을 데이터 폴더에 바로 만든다(겹치는 블록은 Prometheus가 합친다).
-# 수집 스택 폴더에서 compose를 부른다(compose.yml을 이 폴더에서 찾는다).
+# E2E 전용 저장소(prometheus-e2e)에 넣는다. 실시간 수집 저장소(prometheus)에 넣고 재시작하면 측정 구간의 수집 기록이
+# 지워진다(compose.yml 설명). promtool은 Prometheus 이미지에 있고, 블록을 데이터 폴더에 바로 만든다.
+# 수집 스택 폴더에서 compose를 부른다(compose.yml을 이 폴더에서 찾는다). 표준 입력을 막는다(SSM이 스크립트를 표준 입력으로 넘긴다).
 # MSYS_NO_PATHCONV: Windows Git Bash에서 컨테이너 안 경로(/backfill)를 바꾸지 않게 한다(리눅스에서는 영향 없음)
 cd "$here"
-MSYS_NO_PATHCONV=1 docker compose exec -T prometheus \
-  promtool tsdb create-blocks-from openmetrics "/backfill/$(basename "$out")" /prometheus | tail -3
-# 새 블록은 Prometheus가 블록을 다시 읽을 때 보인다. 재시작으로 바로 읽힌다(데이터는 볼륨에 남는다)
-docker compose restart prometheus >/dev/null
-echo "prometheus restarted; query: qas2_e2e_p99_seconds{run=\"$RUN\"}"
+MSYS_NO_PATHCONV=1 docker compose exec -T prometheus-e2e \
+  promtool tsdb create-blocks-from openmetrics "/backfill/$(basename "$out")" /prometheus < /dev/null | tail -3
+# 새 블록은 재시작해야 바로 보인다. 이 저장소는 수집하지 않으므로 잃을 기록이 없다
+docker compose restart prometheus-e2e >/dev/null < /dev/null
+echo "prometheus-e2e restarted; query: qas2_e2e_p99_seconds{run=\"$RUN\"}"

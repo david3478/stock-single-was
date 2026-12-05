@@ -16,14 +16,14 @@ running() { [ -n "${1:-}" ] && [ "$(aws ec2 describe-instances --instance-ids "$
 echo "== node_exporter 정리, RDS exporter 계정 삭제"
 printf 'docker rm -f node-exporter >/dev/null 2>&1; echo "node-exporter removed on $(hostname)"\n' > "$tmp/ne.sh"
 for i in "${INSTANCE:-}" "${LOADGEN:-}"; do
-  if running "$i"; then ssm_run "$tmp/ne.sh" "$i" | head -1; else echo "skip $i (not running)"; fi
+  if running "$i"; then ssm_first "$tmp/ne.sh" "$i"; else echo "skip $i (not running)"; fi
 done
 if running "${INSTANCE:-}"; then
   cat > "$tmp/drop.sh" <<EOF
 docker run -i --rm -e MYSQL_PWD="\$(aws ssm get-parameter --region $AWS_REGION --with-decryption --query Parameter.Value --output text --name /stock-single-was/db-password)" \
   mysql:8.4 mysql -h $DB_HOST -ussw -e "DROP USER IF EXISTS 'exporter'@'%'" && echo "exporter user dropped"
 EOF
-  ssm_run "$tmp/drop.sh" "$INSTANCE" | head -1
+  ssm_first "$tmp/drop.sh" "$INSTANCE"
 else
   echo "앱 EC2가 꺼져 있어 RDS의 exporter 계정은 남는다(조회 전용, 다음 up에서 비밀번호를 바꾼다)"
 fi

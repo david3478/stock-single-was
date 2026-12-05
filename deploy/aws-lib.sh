@@ -44,7 +44,7 @@ ssm_put() {
   done 3< "$tmp/chunks"
   printf 'base64 -d %s.b64 > %s && rm %s.b64 && [ "$(sha256sum %s | cut -d" " -f1)" = %s ] && echo "put %s (%s parts) ok"\n' \
     "$dest" "$dest" "$dest" "$dest" "$sum" "$dest" "$part" > "$tmp/s.sh"
-  ssm_run "$tmp/s.sh" "$target" | head -1
+  ssm_first "$tmp/s.sh" "$target"
   rm -rf "$tmp"
 }
 
@@ -68,4 +68,13 @@ state_set() { # <파일> <키> <값>
 }
 state_unset() { # <파일> <키>
   sed -i "/^$2=/d" "$1"
+}
+
+# ssm_first <스크립트> <인스턴스> [제한 초]: ssm_run의 출력 첫 줄만 보여 준다.
+# "ssm_run ... | head -1"은 head가 먼저 닫으면 SIGPIPE로 실패해 set -e·pipefail 스크립트가 조용히 멈춘다
+ssm_first() {
+  local o r=0
+  o=$(ssm_run "$@") || r=$?
+  head -1 <<< "$o"
+  return $r
 }

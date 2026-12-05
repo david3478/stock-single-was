@@ -89,7 +89,7 @@ for i in $(seq 1 60); do
 done
 tmp=$(mktemp -d)
 printf 'for i in $(seq 1 60); do docker compose version >/dev/null 2>&1 && break; sleep 5; done; docker compose version\n' > "$tmp/wait.sh"
-ssm_run "$tmp/wait.sh" "$MON" | head -1
+ssm_first "$tmp/wait.sh" "$MON"
 echo "MON=$MON private=$MON_PRIVATE_IP public=$MON_PUBLIC_IP"
 
 echo "== 4. 수집 스택 보내고 띄우기"
@@ -105,6 +105,7 @@ P="aws ssm get-parameter --region $AWS_REGION --with-decryption --query Paramete
 DBPW=\$(\$P /stock-single-was/db-password)
 GFPW=\$(\$P /stock-single-was/grafana-admin-password)
 EXPW=\$(openssl rand -hex 16)
+docker pull -q mysql:8.4 >/dev/null
 # mysqld_exporter용 조회 전용 계정. 띄울 때마다 비밀번호를 새로 만들고 이 인스턴스 파일에만 둔다
 docker run -i --rm -e MYSQL_PWD="\$DBPW" mysql:8.4 mysql -h $DB_HOST -ussw <<SQL
 CREATE USER IF NOT EXISTS 'exporter'@'%' IDENTIFIED BY '\$EXPW' WITH MAX_USER_CONNECTIONS 3;
@@ -123,6 +124,8 @@ exec docker run -i --rm -e MYSQL_PWD="\$(aws ssm get-parameter --region $AWS_REG
 SH
 chmod 700 mysql.sh e2e-backfill.sh
 docker compose up -d 2>&1 | tail -4
+# 설정(데이터소스·대시보드)이 바뀌었을 수 있으니 Grafana는 다시 만든다. 수집 저장소(prometheus)는 그대로 둔다
+docker compose up -d --force-recreate --no-deps grafana 2>&1 | tail -1
 EOF
 ssm_run "$tmp/up.sh" "$MON" 900
 
@@ -132,8 +135,8 @@ docker rm -f node-exporter >/dev/null 2>&1 || true
 docker run -d --restart unless-stopped --name node-exporter --net host --pid host -v /:/host:ro,rslave \
   prom/node-exporter:v1.9.1 --path.rootfs=/host >/dev/null && echo "node-exporter up on $(hostname)"
 EOF
-ssm_run "$tmp/ne.sh" "$INSTANCE" | head -1
-ssm_run "$tmp/ne.sh" "$LOADGEN" | head -1
+ssm_first "$tmp/ne.sh" "$INSTANCE"
+ssm_first "$tmp/ne.sh" "$LOADGEN"
 
 echo "== 6. 수집 대상 확인"
 cat > "$tmp/check.sh" <<'EOF'

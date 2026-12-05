@@ -11,10 +11,11 @@ QAS 2 비교 측정을 실시간으로 보고(Grafana), 측정 뒤 계산한 E2E
 
 | 파일 | 내용 |
 |---|---|
-| `compose.yml` | Prometheus(5초 수집, remote write 수신), Grafana(익명 읽기 전용), mysqld_exporter |
+| `compose.yml` | Prometheus(5초 수집, remote write 수신), E2E 전용 Prometheus, Grafana(익명 읽기 전용), mysqld_exporter |
 | `prometheus.yml.tmpl` | 수집 대상. `${APP_HOST}`, `${APP_MGMT_PORT}`, `${GEN_HOST}`를 채워 `prometheus.yml`로 만든다 |
 | `grafana/` | 데이터소스와 대시보드(`dashboards/qas2.json`) 자동 등록 |
-| `e2e.sql`, `e2e-backfill.sh` | 측정 뒤 E2E를 1초 단위로 계산해 주문을 보낸 시각에 넣는다 |
+| `e2e.sql`, `e2e-backfill.sh` | 측정 뒤 E2E를 1초 단위로 계산해 E2E 전용 Prometheus에 주문을 보낸 시각으로 넣는다 |
+| `export-metrics.py` | 측정 회차의 시스템 지표를 CSV로(수집용 EC2에서 실행) |
 
 만들어지는 파일(`prometheus.yml`, `mysqld-exporter.cnf`, `.env`, `backfill/`, `analysis/`)은 git에 올리지 않는다.
 
@@ -47,7 +48,7 @@ cd /opt/mon && MYSQL=./mysql.sh RUN=<run> BATCH=<1|100> ./e2e-backfill.sh
 
 - 값은 판정과 같은 분류(`classify.sql`)로 계산한다. 실패(체결 알림을 못 받음)도 넣고, 300ms 초과로 센다. 백분위에서는 60초로 둔다.
 - 결과 파일(`backfill/e2e-<run>.om`)이 남는다. 대시보드 E2E 패널 제목에 "측정 후 계산"이라고 적혀 있다.
-- Prometheus를 재시작해 새 블록을 바로 읽게 한다(데이터는 볼륨에 남는다).
+- E2E 전용 Prometheus(`prometheus-e2e`)에 넣고 그것만 재시작한다. 수집용 Prometheus에 넣고 재시작하면 가장 늦은 블록보다 이전의 실시간 수집 기록(WAL)이 버려져 측정 구간의 지표가 사라진다(ADR 0017).
 
 ## 로컬에서 확인
 
