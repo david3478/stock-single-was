@@ -13,6 +13,7 @@ import exec from 'k6/execution';
 import { Counter } from 'k6/metrics';
 
 const BASE = __ENV.BASE_URL;
+const PREALLOC = Number(__ENV.PREALLOC || 0.2);
 const RUN = __ENV.RUN || 'r1';
 const HOT_RATE = Number(__ENV.HOT_RATE || 2000);
 const OTHER_RATE = Number(__ENV.OTHER_RATE || 1000);
@@ -29,7 +30,8 @@ function arrival(execName, rate, duration, startTime) {
   return {
     executor: 'constant-arrival-rate', exec: execName, rate, timeUnit: '1s', duration, startTime,
     // 최대 VU는 평균 응답 2초까지 버티는 수준. 그보다 느려져 VU가 모자라면 미전송(앱 응답 지연 원인)으로 센다(plan 1.7)
-    preAllocatedVUs: Math.max(50, Math.ceil(rate / 5)), maxVUs: Math.max(200, rate * 2),
+    // 미리 만들어 둘 VU = 유입 × PREALLOC(기본 0.2). 실행 중 VU를 새로 만드는 동안 순간적으로 모자라 미전송이 생기면 올린다(보정 기록)
+    preAllocatedVUs: Math.max(50, Math.ceil(rate * PREALLOC)), maxVUs: Math.max(200, rate * 2),
   };
 }
 
