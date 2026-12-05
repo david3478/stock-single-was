@@ -46,6 +46,8 @@ trading:
     deadlock-max-retries: 3
     deadlock-retry-delay: 10ms
     auto-start: true
+    # 체결 확정 한 번(T2)에 묶는 주문 수 상한. 대기열에 쌓인 만큼만 묶고 기다리지 않는다. 1이면 주문마다 T2(ADR 0016)
+    confirm-batch-size: ${MATCHING_CONFIRM_BATCH_SIZE:100}
   recovery:
     # 기동 복구 때 대기 주문을 한 번에 읽는 건수(EA 복구설정.주문조회건수)
     restore-batch-size: 1000

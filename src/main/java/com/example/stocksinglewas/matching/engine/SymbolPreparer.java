@@ -22,6 +22,7 @@ import com.example.stocksinglewas.order.entity.OrderStatus;
 import com.example.stocksinglewas.symbol.dao.SymbolDao;
 import com.example.stocksinglewas.symbol.entity.SymbolStatus;
 
+import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PreDestroy;
@@ -110,7 +111,10 @@ public class SymbolPreparer {
 
         SymbolWorker worker = new SymbolWorker(symbolCode, queue, book, nextSeq, orders, confirm, push, props,
                 Timer.builder("matching.confirm").description("T2 (match confirm) including commit, per attempt")
-                        .tag("symbol", symbolCode).publishPercentileHistogram().register(meters));
+                        .tag("symbol", symbolCode).publishPercentileHistogram().register(meters),
+                DistributionSummary.builder("matching.batch.size")
+                        .description("orders taken from the queue at once and confirmed together (ADR 0016)")
+                        .tag("symbol", symbolCode).register(meters));
         engines.put(symbolCode, new Engine(queue, worker, restored));
         dispatcher.register(symbolCode, queue);
         worker.start();

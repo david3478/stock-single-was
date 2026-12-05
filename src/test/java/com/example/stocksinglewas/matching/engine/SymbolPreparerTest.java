@@ -38,7 +38,7 @@ import com.example.stocksinglewas.symbol.entity.SymbolStatus;
 class SymbolPreparerTest {
 
     static final MatchingProperties MATCHING =
-            new MatchingProperties(100, 10, Duration.ofMillis(10), 2, Duration.ZERO, true);
+            new MatchingProperties(100, 10, Duration.ofMillis(10), 2, Duration.ZERO, true, 100);
     static final RecoveryProperties RECOVERY = new RecoveryProperties(2, Duration.ofSeconds(5));
 
     OrderDao orders;

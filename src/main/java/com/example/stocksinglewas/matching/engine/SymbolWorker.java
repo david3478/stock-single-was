@@ -1,13 +1,19 @@
 package com.example.stocksinglewas.matching.engine;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.TreeSet;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.PessimisticLockingFailureException;
 
+import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Timer;
 
 import com.example.stocksinglewas.global.config.MatchingProperties;
@@ -20,7 +26,12 @@ import com.example.stocksinglewas.notification.service.NotificationPushService;
 /**
  * 종목체결워커. 종목 하나에 스레드 하나이며, 이 스레드만 그 종목의 호가창을 바꾼다.
  *
- * <p>주문 하나의 처리 순서:
+ * <p>배치 처리(ADR 0016): 대기열에서 1건을 꺼낸 뒤 그 순간 쌓여 있는 주문을 기다리지 않고 최대
+ * {@code confirmBatchSize - 1}건 더 꺼내 한 배치로 묶는다. 배치의 주문을 차례로 계획하고 호가창에 먼저 반영한 뒤,
+ * T2 한 번({@link MatchConfirmService#confirmBatch})으로 확정한다. 커밋이 성공하면 관련 계좌 전체에 알림 신호를 주고,
+ * 실패하면 반영한 계획을 역순으로 되돌린 뒤 그 주문들을 아래의 한 건 처리로 다시 처리한다. 처리할 주문이 1건이면 한 건 처리를 쓴다.
+ *
+ * <p>주문 하나의 처리 순서(한 건 처리, ADR 0007):
  * <ol>
  *   <li>DB에서 주문을 읽는다. RECEIVED가 아니면 이미 처리된 중복 전달이므로 건너뛴다.</li>
  *   <li>호가창을 바꾸지 않고 체결 계획을 만든다.</li>
@@ -45,8 +56,10 @@ public final class SymbolWorker {
     private final MatchConfirmService confirm;
     private final NotificationPushService push;
     private final MatchingProperties props;
-    // 체결 확정(T2) 한 번의 시간. 커밋까지 포함하려고 트랜잭션 프록시 바깥에서 잰다. 병목 분석용
+    // 체결 확정(T2) 한 번의 시간(배치면 배치 전체). 커밋까지 포함하려고 트랜잭션 프록시 바깥에서 잰다. 병목 분석용
     private final Timer confirmTimer;
+    // 한 번에 꺼낸 주문 수(배치 크기). 부하에 따라 배치가 얼마나 커지는지 본다
+    private final DistributionSummary batchSize;
 
     // 워커 스레드만 쓰고, 감시·메트릭이 다른 스레드에서 읽는다
     private volatile long nextSeq;
@@ -57,7 +70,7 @@ public final class SymbolWorker {
 
     public SymbolWorker(String symbolCode, SymbolQueue queue, OrderBook book, long nextSeq,
                         OrderDao orders, MatchConfirmService confirm, NotificationPushService push,
-                        MatchingProperties props, Timer confirmTimer) {
+                        MatchingProperties props, Timer confirmTimer, DistributionSummary batchSize) {
         this.symbolCode = symbolCode;
         this.queue = queue;
         this.book = book;
@@ -67,6 +80,7 @@ public final class SymbolWorker {
         this.push = push;
         this.props = props;
         this.confirmTimer = confirmTimer;
+        this.batchSize = batchSize;
     }
 
     /** 주문 하나를 처리한다. 예외가 나면 호가창과 순번은 바뀌지 않는다. */
@@ -84,9 +98,12 @@ public final class SymbolWorker {
         if (found.isEmpty() || found.get().status() != OrderStatus.RECEIVED) {
             return Outcome.SKIPPED;
         }
-        Order o = found.get();
-        MatchPlan plan = book.plan(
-                new IncomingOrder(o.id(), o.accountId(), o.side(), o.limitPrice(), o.quantity()), nextSeq);
+        return processOne(found.get());
+    }
+
+    /** 한 건 처리: 계획 → T2 → 커밋 성공 후 반영(ADR 0007). */
+    private Outcome processOne(Order o) {
+        MatchPlan plan = book.plan(incomingOf(o), nextSeq);
         if (!confirmWithRetry(plan)) {
             return Outcome.SKIPPED;
         }
@@ -94,6 +111,88 @@ public final class SymbolWorker {
         nextSeq++;
         push.signal(plan.accountIds());
         return Outcome.APPLIED;
+    }
+
+    /**
+     * 꺼낸 주문 묶음을 처리한다(ADR 0016). 없거나 RECEIVED가 아니거나 묶음 안에서 중복된 주문은 뺀다.
+     * 예외가 나면(한 건 처리로 다시 했는데도 실패) 호가창과 순번은 커밋된 주문까지만 반영된 상태다.
+     */
+    void processBatch(List<Long> orderIds) {
+        batchSize.record(orderIds.size());
+        busy = true;
+        try {
+            doProcessBatch(orderIds);
+        } finally {
+            busy = false;
+        }
+    }
+
+    private void doProcessBatch(List<Long> orderIds) {
+        List<Order> pending = receivedInOrder(orderIds);
+        if (pending.isEmpty()) {
+            return;
+        }
+        if (pending.size() == 1) {
+            processOne(pending.get(0));
+            return;
+        }
+
+        long startSeq = nextSeq;
+        List<MatchPlan> applied = new ArrayList<>(pending.size());
+        try {
+            // 뒤 주문이 앞 주문의 결과를 보도록 계획마다 바로 반영한다. 호가창은 이 스레드만 보므로 커밋 전 상태가 밖으로 새지 않는다
+            for (Order o : pending) {
+                MatchPlan plan = book.plan(incomingOf(o), nextSeq);
+                book.apply(plan);
+                applied.add(plan);
+                nextSeq++;
+            }
+            confirmBatchWithRetry(applied);
+        } catch (RuntimeException e) {
+            rollback(applied, startSeq);
+            log.warn("batch of {} orders on {} failed ({}); processing them one by one",
+                    pending.size(), symbolCode, e.toString());
+            pending.forEach(o -> doProcess(o.id()));
+            return;
+        }
+        push.signal(accountsOf(applied));
+    }
+
+    /** 꺼낸 순서를 유지하며 중복을 빼고, DB에서 한 번에 읽어 RECEIVED인 주문만 남긴다. */
+    private List<Order> receivedInOrder(List<Long> orderIds) {
+        LinkedHashSet<Long> unique = new LinkedHashSet<>(orderIds);
+        Map<Long, Order> found = new HashMap<>();
+        if (unique.size() == 1) {
+            orders.findById(unique.getFirst()).ifPresent(o -> found.put(o.id(), o));
+        } else {
+            orders.findByIds(unique).forEach(o -> found.put(o.id(), o));
+        }
+        List<Order> result = new ArrayList<>(unique.size());
+        for (long id : unique) {
+            Order o = found.get(id);
+            if (o != null && o.status() == OrderStatus.RECEIVED) {
+                result.add(o);
+            }
+        }
+        return result;
+    }
+
+    /** 반영한 계획을 역순으로 되돌리고 순번을 배치 시작 값으로 돌린다. */
+    private void rollback(List<MatchPlan> applied, long startSeq) {
+        for (int i = applied.size() - 1; i >= 0; i--) {
+            book.unapply(applied.get(i));
+        }
+        nextSeq = startSeq;
+    }
+
+    private static List<Long> accountsOf(List<MatchPlan> plans) {
+        TreeSet<Long> ids = new TreeSet<>();
+        plans.forEach(plan -> ids.addAll(plan.accountIds()));
+        return List.copyOf(ids);
+    }
+
+    private static IncomingOrder incomingOf(Order o) {
+        return new IncomingOrder(o.id(), o.accountId(), o.side(), o.limitPrice(), o.quantity());
     }
 
     /**
@@ -111,7 +210,30 @@ public final class SymbolWorker {
             }
             queue.markOverflow();
         }
-        ids.forEach(this::process);
+        int size = props.confirmBatchSize();
+        for (int from = 0; from < ids.size(); from += size) {
+            processBatch(ids.subList(from, Math.min(from + size, ids.size())));
+        }
+    }
+
+    private void confirmBatchWithRetry(List<MatchPlan> plans) {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                Timer.Sample sample = Timer.start();
+                try {
+                    confirm.confirmBatch(symbolCode, plans);
+                    return;
+                } finally {
+                    sample.stop(confirmTimer);
+                }
+            } catch (PessimisticLockingFailureException e) {
+                if (attempt >= props.deadlockMaxRetries()) {
+                    throw e;
+                }
+                log.info("deadlock on batch of {} orders ({}), retrying T2", plans.size(), symbolCode);
+                sleep(props.deadlockRetryDelay());
+            }
+        }
     }
 
     private boolean confirmWithRetry(MatchPlan plan) {
@@ -174,7 +296,11 @@ public final class SymbolWorker {
             while (running) {
                 Long orderId = queue.poll(props.pollTimeout());
                 if (orderId != null) {
-                    process(orderId);
+                    // 기다리지 않고 지금 쌓여 있는 만큼만 더 꺼낸다. 한가하면 1건, 밀릴수록 커진다
+                    List<Long> batch = new ArrayList<>();
+                    batch.add(orderId);
+                    batch.addAll(queue.drain(props.confirmBatchSize() - 1));
+                    processBatch(batch);
                 } else if (queue.overflowed()) {
                     drainFromDb();
                 }

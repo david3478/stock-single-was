@@ -9,6 +9,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 
@@ -88,6 +90,34 @@ public final class OrderBook {
             }
         }
         plan.restingIncoming().ifPresent(this::insert);
+    }
+
+    /**
+     * 반영한 계획을 되돌린다(배치 확정이 실패했을 때, ADR 0016). {@link #apply}의 정확한 역이다.
+     * 여러 계획을 반영했다면 반영한 역순으로 되돌려야 한다. 호가창이 그 계획을 반영한 직후 모습이 아니면
+     * 아무것도 바꾸지 않고 예외를 던진다(뒤 계획을 두고 앞 계획만 되돌리는 경우 등).
+     */
+    public void unapply(MatchPlan plan) {
+        long incomingId = plan.incoming().orderId();
+        if (!plan.restingIncoming().equals(Optional.ofNullable(byOrderId.get(incomingId)))) {
+            throw new IllegalStateException("book does not hold incoming order as planned: " + incomingId);
+        }
+        for (CounterpartyChange change : plan.counterparties()) {
+            RestingOrder current = byOrderId.get(change.before().orderId());
+            RestingOrder expected = change.filled() ? null : change.before().withRemaining(change.remainingAfter());
+            if (!Objects.equals(expected, current)) {
+                throw new IllegalStateException(
+                        "book changed since apply: expected " + expected + " but was " + current);
+            }
+        }
+
+        plan.restingIncoming().ifPresent(this::remove);
+        for (CounterpartyChange change : plan.counterparties()) {
+            if (!change.filled()) {
+                remove(change.before().withRemaining(change.remainingAfter()));
+            }
+            insert(change.before());
+        }
     }
 
     /** 우선순위 순서의 주문 목록 사본. */

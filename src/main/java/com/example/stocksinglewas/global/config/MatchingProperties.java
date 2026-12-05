@@ -18,6 +18,7 @@ import jakarta.validation.constraints.Positive;
  * @param deadlockMaxRetries  데드락 시 T2 전체를 다시 시도하는 횟수(최초 실행 제외)
  * @param deadlockRetryDelay  재시도 사이 간격
  * @param autoStart           기동 시 활성 종목의 엔진을 자동으로 준비할지
+ * @param confirmBatchSize    체결 확정 한 번(T2)에 묶는 주문 수 상한(ADR 0016). 1이면 주문마다 T2 한 번
  */
 @Validated
 @ConfigurationProperties("trading.matching")
@@ -27,5 +28,6 @@ public record MatchingProperties(
         @NotNull Duration pollTimeout,
         @Min(0) int deadlockMaxRetries,
         @NotNull Duration deadlockRetryDelay,
-        boolean autoStart) {
+        boolean autoStart,
+        @Positive int confirmBatchSize) {
 }

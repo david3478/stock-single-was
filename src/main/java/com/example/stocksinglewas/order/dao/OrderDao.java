@@ -4,6 +4,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -41,6 +43,15 @@ public class OrderDao {
     /** 주문조회. */
     public Optional<Order> findById(long orderId) {
         return jdbc.query("SELECT * FROM orders WHERE id = ?", ORDER, orderId).stream().findFirst();
+    }
+
+    /** 주문 여러 건을 한 번에 읽는다(배치 체결, ADR 0016). 순서는 보장하지 않고, 없는 번호는 빠진다. */
+    public List<Order> findByIds(Collection<Long> orderIds) {
+        if (orderIds.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(orderIds.size(), "?"));
+        return jdbc.query("SELECT * FROM orders WHERE id IN (" + placeholders + ")", ORDER, orderIds.toArray());
     }
 
     /**
