@@ -1,0 +1,22 @@
+cd /opt/stock; . ./.env; OUT=/opt/m/$RUN; mkdir -p $OUT
+export MYSQL_PWD=$(aws ssm get-parameter --region ap-northeast-2 --name /stock-single-was/db-password --with-decryption --query Parameter.Value --output text)
+export MYSQL="docker run -i --rm -e MYSQL_PWD mysql:8.4 mysql -h $DB_HOST -ussw --default-character-set=utf8mb4"
+for i in $(seq 1 150); do
+  r=$($MYSQL -N -e "SELECT COUNT(*) FROM stock_single_was.orders WHERE status='RECEIVED'" </dev/null 2>/dev/null)
+  [ "$r" = 0 ] && break; sleep 2
+done
+echo "RECEIVED=$r after ${i} checks $(date -u +%T)"
+X=$(curl -s -X POST localhost:8081/actuator/ordertrace); echo "export: $X"
+F=$(echo "$X" | sed 's/.*"file":"\([^"]*\)".*/\1/'); docker cp $(docker compose ps -q app):$F $OUT/trace.csv
+echo "trace dropped: $(curl -s localhost:8081/actuator/prometheus | grep '^order_trace_dropped_total')"
+bash /opt/m/loadtest/analysis/trace-load.sh $RUN $OUT/trace.csv < /dev/null 2>&1 | grep -v Warning
+{ echo "SET @run = '$RUN', @batch = '$BATCH';"; cat /opt/m/loadtest/analysis/classify.sql; } | $MYSQL stock_single_was >/dev/null 2>&1
+{ echo "SET @run = '$RUN', @batch = '$BATCH';"; cat /opt/m/loadtest/analysis/trace.sql; } | $MYSQL -B stock_single_was 2>&1 | grep -v Warning > $OUT/trace-result.tsv
+cat $OUT/trace-result.tsv
+echo "BALANCE"; $MYSQL -B stock_single_was < /opt/m/loadtest/analysis/balance-check.sql 2>&1 | grep -v Warning
+gzip -f $OUT/trace.csv
+# 모니터링 몫(부하가 걸린 초: java CPU 100% 이상): node_exporter 프로세스, 관리 포트 Tomcat 스레드, java 전체, 장비
+D=$OUT/app
+awk '/^[0-9][0-9]:/ && $NF=="java" && $8 ~ /^[0-9.]+$/ && $8>100 {busy[$1]=1} /^[0-9][0-9]:/ && $NF=="node_exporter" {ne[$1]=$8} /^[0-9][0-9]:/ && $NF=="java" {j[$1]=$8} END{for(t in busy){n++; s+=ne[t]; js+=j[t]} printf "busy secs=%d java avg=%.0f%% node_exporter avg=%.2f%% (100%%=1 core)\n", n, js/n, s/n}' $D/pidstat.txt
+awk '/\|__http-nio-8081/ && $9 ~ /^[0-9.]+$/ {s[$1]+=$9} /\|__/ && $9 ~ /^[0-9.]+$/ {t[$1]+=$9} END{for(k in t) if(t[k]>100){n++; m+=s[k]} printf "mgmt port threads avg=%.2f%% over %d busy secs\n", m/n, n}' $D/threads.txt
+awk '/^[0-9][0-9]:/ && $2=="all" && $NF ~ /^[0-9.]+$/ {u=100-$NF; if(u>20){n++; s+=u; if(u>m)m=u}} END{printf "app host CPU(busy secs) n=%d avg=%.1f max=%.1f\n", n, s/n, m}' $D/sar.txt
