@@ -1,0 +1,27 @@
+# 띄울 때 ${APP_HOST}, ${APP_MGMT_PORT}(EC2는 8081), ${GEN_HOST}를 채워 prometheus.yml로 만든다(monitoring-up.sh).
+# 수집 간격 5초: 1초면 CPU가 포화한 앱에 부담이 된다(ADR 0017). 두 버전 측정에 같은 설정을 쓴다.
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  # 앱 관리 포트. 구간 히스토그램(order_stage), 커밋 수(db_commits), 커넥션 풀(hikaricp), 배치 크기 등
+  - job_name: app
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["${APP_HOST}:${APP_MGMT_PORT}"]
+        labels: { role: app }
+
+  # 호스트 CPU. 앱 EC2와 부하 생성기
+  - job_name: node
+    static_configs:
+      - targets: ["${APP_HOST}:9100"]
+        labels: { role: app }
+      - targets: ["${GEN_HOST}:9100"]
+        labels: { role: gen }
+
+  # RDS의 SHOW GLOBAL STATUS
+  - job_name: mysql
+    static_configs:
+      - targets: ["mysqld-exporter:9104"]
+        labels: { role: db }

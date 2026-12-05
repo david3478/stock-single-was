@@ -24,7 +24,7 @@ bg "pidstat -t -u -p $JPID 1 $DURATION > $OUT/threads.txt"
 bg "for i in \$(seq 1 $DURATION); do echo \"\$(date +%s%3N) \$(ss -s | sed -n 2p)\"; sleep 1; done > $OUT/ss-1s.txt"
 
 # 앱 지표: 컨테이너 안에서 1초마다(이미지에 curl이 없어 bash /dev/tcp)
-docker exec -d "$APP" bash -c "for i in \$(seq 1 $DURATION); do t=\$(date +%s%3N); exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET /actuator/prometheus HTTP/1.0\r\n\r\n' >&3; grep -E '^(hikaricp_connections_(active|pending)|hikaricp_connections_acquire_seconds_(count|sum|max)|matching_confirm_seconds_(count|sum|max)|matching_batch_size_(count|sum|max)|http_server_requests_seconds_(count|sum|max)|jvm_gc_pause_seconds_(count|sum))' <&3 | sed \"s/^/\$t /\"; exec 3<&-; sleep 1; done > /tmp/prom-1s.txt 2>&1"
+docker exec -d "$APP" bash -c "for i in \$(seq 1 $DURATION); do t=\$(date +%s%3N); exec 3<>/dev/tcp/127.0.0.1/${MGMT_PORT:-8081}; printf 'GET /actuator/prometheus HTTP/1.0\r\n\r\n' >&3; grep -E '^(hikaricp_connections_(active|pending)|hikaricp_connections_acquire_seconds_(count|sum|max)|matching_confirm_seconds_(count|sum|max)|matching_batch_size_(count|sum|max)|http_server_requests_seconds_(count|sum|max)|jvm_gc_pause_seconds_(count|sum))' <&3 | sed \"s/^/\$t /\"; exec 3<&-; sleep 1; done > /tmp/prom-1s.txt 2>&1"
 
 # DB 상태: 연결 하나로 1초마다(측정 부하에 거의 영향이 없다)
 # 비밀번호는 환경 변수로만 넘긴다(프로세스 인자에 남기지 않는다)

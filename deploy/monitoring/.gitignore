@@ -1,0 +1,6 @@
+# 띄울 때 만드는 파일(대상 IP, DB 계정)과 측정 뒤 결과. 이 폴더 바로 아래만(grafana/의 같은 이름 파일은 올린다)
+/prometheus.yml
+/mysqld-exporter.cnf
+/.env
+/backfill/
+/analysis/

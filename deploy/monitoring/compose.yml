@@ -1,0 +1,56 @@
+# 수집용 EC2에서 실행하는 측정 수집 스택(ADR 0017). 앱 EC2와 별개의 인스턴스다.
+#   Prometheus: 앱 관리 포트(/actuator/prometheus), node_exporter(앱 EC2, 생성기), mysqld_exporter를 5초마다 수집.
+#               k6 결과를 remote write로 받는다. 측정 뒤 계산한 E2E도 원래 시각으로 넣는다(e2e-backfill.sh).
+#   Grafana:    대시보드(grafana/dashboards/qas2.json). 사용자 IP에서만 접속(보안 그룹).
+#   mysqld_exporter: RDS의 SHOW GLOBAL STATUS(커밋, fsync, 행 잠금 대기, 실행 중 쿼리)를 지표로 바꾼다.
+# prometheus.yml과 mysqld-exporter.cnf는 띄울 때 만든다(monitoring-up.sh, 로컬은 README 참고). git에 올리지 않는다.
+name: stock-single-was-monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.4.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      # k6 결과(-o experimental-prometheus-rw)를 받는다
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+      - ./backfill:/backfill
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:12.0.2
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+      # 발표 중 로그인 없이 보도록 읽기 전용 익명 접근을 켠다. 접속은 보안 그룹이 사용자 IP로만 제한한다
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/qas2.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana/data
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+  mysqld-exporter:
+    image: prom/mysqld-exporter:v0.17.2
+    restart: unless-stopped
+    command:
+      - --config.my-cnf=/etc/mysqld-exporter.cnf
+    volumes:
+      - ./mysqld-exporter.cnf:/etc/mysqld-exporter.cnf:ro
+
+volumes:
+  prometheus-data:
+  grafana-data:

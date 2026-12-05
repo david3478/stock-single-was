@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: qas
+    folder: QAS
+    type: file
+    # 화면에서 고친 내용은 저장소의 JSON에 반영해야 남는다
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

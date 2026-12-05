@@ -1,0 +1,211 @@
+{
+  "uid": "qas2",
+  "title": "QAS 2 주문 처리 시간 비교",
+  "description": "ADR 0017. 배치 크기 1(한 건씩)과 100의 구간별 시간. E2E는 측정 뒤 계산해 주문을 보낸 시각에 넣은 값이다.",
+  "tags": ["qas", "stock-single-was"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "run",
+        "label": "측정 회차(E2E)",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prom" },
+        "query": { "query": "label_values(qas2_e2e_p99_seconds, run)", "refId": "run" },
+        "definition": "label_values(qas2_e2e_p99_seconds, run)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" },
+        "allValue": ".*"
+      }
+    ]
+  },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "E2E p99·p50 (측정 후 계산, 기준 0.3초)",
+      "description": "주문 제출(k6) → 체결 알림 수신(SSE 수집기). 1초 단위, 보낸 시각 기준. 실패는 60초로 둔다. 측정이 끝난 뒤 e2e-backfill.sh가 넣는다. 실시간 값이 아니다.",
+      "gridPos": { "x": 0, "y": 0, "w": 16, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "qas2_e2e_p99_seconds{run=~\"$run\"}", "legendFormat": "p99 {{run}} (배치 {{batch}})" },
+        { "refId": "B", "expr": "qas2_e2e_p50_seconds{run=~\"$run\"}", "legendFormat": "p50 {{run}} (배치 {{batch}})" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": { "drawStyle": "line", "lineWidth": 2, "showPoints": "never", "thresholdsStyle": { "mode": "line+area" } },
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "transparent", "value": null }, { "color": "red", "value": 0.3 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "300ms 초과 비율·실패 건수 (측정 후 계산)",
+      "description": "1초 동안 보낸 판정 대상 주문 중 300ms 안에 체결 알림을 받지 못한 비율(실패 포함), 그리고 알림을 받지 못한 건수.",
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "qas2_e2e_over300_ratio{run=~\"$run\"}", "legendFormat": "초과 비율 {{run}}" },
+        { "refId": "B", "expr": "qas2_e2e_failures{run=~\"$run\"}", "legendFormat": "실패 {{run}}" }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "showPoints": "never" } },
+        "overrides": [
+          { "matcher": { "id": "byFrameRefID", "options": "A" }, "properties": [ { "id": "unit", "value": "percentunit" }, { "id": "max", "value": 1 } ] },
+          { "matcher": { "id": "byFrameRefID", "options": "B" }, "properties": [ { "id": "custom.axisPlacement", "value": "right" }, { "id": "unit", "value": "short" } ] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "k6 처리량(초당 요청)·미전송",
+      "description": "k6가 보낸 요청 수(주문, 잔고, 보유, 주문 내역)와 보내지 못한 수(dropped_iterations). 미전송 판정은 plan-stage10.md 1.7절.",
+      "gridPos": { "x": 0, "y": 9, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (name) (rate(k6_http_reqs_total[$__rate_interval]))", "legendFormat": "{{name}}" },
+        { "refId": "B", "expr": "sum(rate(k6_dropped_iterations_total[$__rate_interval]))", "legendFormat": "미전송" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps", "custom": { "drawStyle": "line", "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "구간별 p99 (서버 지표)",
+      "description": "order_stage 히스토그램. 배치 안의 주문은 그 배치의 체결 구간 값을 같이 받는다(주문 관점). A0은 클라이언트 시계를 쓴다.",
+      "gridPos": { "x": 12, "y": 9, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.99, sum by (le, stage) (rate(order_stage_seconds_bucket{job=\"app\"}[$__rate_interval])))", "legendFormat": "{{stage}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "showPoints": "never", "scaleDistribution": { "type": "log", "log": 10 } } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["max", "mean"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "구간별 평균 (쌓은 값 = 주문 하나의 평균 구성)",
+      "description": "구간 평균을 쌓은 그래프. 평균은 더해도 맞다(p99는 쌓으면 실제 요청이 아니다). 재지 않은 메모리 단계는 빠져 있다.",
+      "gridPos": { "x": 0, "y": 17, "w": 16, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (stage) (rate(order_stage_seconds_sum{job=\"app\"}[$__rate_interval])) / sum by (stage) (rate(order_stage_seconds_count{job=\"app\"}[$__rate_interval]))", "legendFormat": "{{stage}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 60, "stacking": { "mode": "normal" }, "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["mean"] }, "tooltip": { "mode": "multi", "sort": "desc" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "배치 크기(평균)·T2 시간",
+      "description": "matching.batch.size 평균(한 번에 묶은 주문 수)과 T2 한 번의 평균 시간(matching.confirm). 주문당 T2 몫 = T2 시간 ÷ 배치 크기.",
+      "gridPos": { "x": 16, "y": 17, "w": 8, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(matching_batch_size_sum[$__rate_interval])) / sum(rate(matching_batch_size_count[$__rate_interval]))", "legendFormat": "배치 크기" },
+        { "refId": "B", "expr": "sum(rate(matching_confirm_seconds_sum[$__rate_interval])) / sum(rate(matching_confirm_seconds_count[$__rate_interval]))", "legendFormat": "T2 평균" }
+      ],
+      "fieldConfig": {
+        "defaults": { "custom": { "drawStyle": "line", "showPoints": "never" } },
+        "overrides": [
+          { "matcher": { "id": "byFrameRefID", "options": "A" }, "properties": [ { "id": "unit", "value": "short" } ] },
+          { "matcher": { "id": "byFrameRefID", "options": "B" }, "properties": [ { "id": "unit", "value": "s" }, { "id": "custom.axisPlacement", "value": "right" } ] }
+        ]
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "HikariCP 커넥션 active·pending",
+      "description": "pending은 커넥션을 기다리는 스레드 수. 최대 30개.",
+      "gridPos": { "x": 0, "y": 26, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "sum(hikaricp_connections_active{job=\"app\"})", "legendFormat": "active" },
+        { "refId": "B", "expr": "sum(hikaricp_connections_pending{job=\"app\"})", "legendFormat": "pending" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "초당 커밋·디스크 동기화",
+      "description": "앱이 센 T1·T2 커밋, DB가 센 COMMIT과 redo 로그 fsync. 배치로 T2 커밋과 fsync가 줄어드는지 본다.",
+      "gridPos": { "x": 8, "y": 26, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (tx) (rate(db_commits_total{job=\"app\"}[$__rate_interval]))", "legendFormat": "앱 {{tx}}" },
+        { "refId": "B", "expr": "rate(mysql_global_status_commands_total{command=\"commit\"}[$__rate_interval])", "legendFormat": "DB COMMIT" },
+        { "refId": "C", "expr": "rate(mysql_global_status_innodb_os_log_fsyncs[$__rate_interval])", "legendFormat": "DB redo fsync" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ops", "custom": { "drawStyle": "line", "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "CPU 사용률 (앱 EC2, 부하 생성기)",
+      "description": "node_exporter. 생성기가 80% 이상이면 그 회차는 무효(ADR 0012).",
+      "gridPos": { "x": 16, "y": 26, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "1 - avg by (role) (rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\"}[$__rate_interval]))", "legendFormat": "{{role}}" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit", "min": 0, "max": 1,
+          "custom": { "drawStyle": "line", "showPoints": "never", "thresholdsStyle": { "mode": "line" } },
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "transparent", "value": null }, { "color": "red", "value": 0.8 } ] }
+        },
+        "overrides": []
+      },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "DB 행 잠금 대기·실행 중 쿼리",
+      "description": "초당 행 잠금 대기 횟수와 대기 시간(초/초), Threads_running. 계좌 잠금 경쟁(다른 종목 영향)을 본다.",
+      "gridPos": { "x": 0, "y": 34, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "rate(mysql_global_status_innodb_row_lock_waits[$__rate_interval])", "legendFormat": "잠금 대기 횟수/초" },
+        { "refId": "B", "expr": "rate(mysql_global_status_innodb_row_lock_time[$__rate_interval]) / 1000", "legendFormat": "잠금 대기 시간(초/초)" },
+        { "refId": "C", "expr": "mysql_global_status_threads_running", "legendFormat": "Threads_running" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "line", "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "k6 HTTP 응답 시간 p99 (202 접수까지, 체결 아님)",
+      "description": "k6가 잰 왕복 시간. 주문은 202(접수)까지이고 체결·알림은 들어가지 않는다. 시간 제한 5초에서 잘린다.",
+      "gridPos": { "x": 12, "y": 34, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prom" },
+      "targets": [
+        { "refId": "A", "expr": "max by (name) (k6_http_req_duration_p99)", "legendFormat": "{{name}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "showPoints": "never" } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    }
+  ]
+}

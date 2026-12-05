@@ -13,11 +13,20 @@ services:
       DB_URL: jdbc:mysql://${DB_HOST:?DB_HOST is required}:3306/stock_single_was?rewriteBatchedStatements=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&useLocalSessionState=true&elideSetAutoCommits=true&cacheResultSetMetadata=true&cacheServerConfiguration=true&maintainTimeStats=false
       DB_USER: ${DB_USER:?DB_USER is required}
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
-      JAVA_TOOL_OPTIONS: "-Xmx4g -Duser.timezone=UTC"  # m7i.large(8 GiB) 기준(ADR 0012)
-    # 외부 포트를 열지 않는다. Nginx만 내부 네트워크로 접속한다.
+      JAVA_TOOL_OPTIONS: "-Xmx4g -Duser.timezone=UTC"  # 측정 두 버전 모두 같은 힙(ADR 0012, 0017)
+      # 관리 엔드포인트(actuator)를 별도 포트로 분리한다. 수집용 EC2의 Prometheus만 보안 그룹으로 접근한다(ADR 0017)
+      MANAGEMENT_SERVER_PORT: "8081"
+      # 측정할 때만 켠다: 앞단 대기(A0), 주문별 구간 기록(ADR 0017)
+      MEASURE_ENABLED: ${MEASURE_ENABLED:-false}
+      # 체결 확정 배치 최대 크기. 1이면 주문마다 T2(ADR 0016). 비교 측정은 1과 100(ADR 0017)
+      MATCHING_CONFIRM_BATCH_SIZE: ${CONFIRM_BATCH_SIZE:-100}
+    # 앱 API 포트(8080)는 열지 않는다. Nginx만 내부 네트워크로 접속한다.
+    # 관리 포트만 호스트로 연다. EC2에서는 보안 그룹이 수집용 EC2만 허용한다(로컬에서 앞단 포트와 겹치면 MANAGEMENT_HOST_PORT를 바꾼다)
+    ports:
+      - "${MANAGEMENT_HOST_PORT:-8081}:8081"
     healthcheck:
       # 이미지에 curl이 없어 bash의 /dev/tcp로 readiness를 확인한다
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081 && printf 'GET /actuator/health/readiness HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
       interval: 5s
       timeout: 3s
       retries: 60
