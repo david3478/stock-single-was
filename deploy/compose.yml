@@ -9,7 +9,8 @@ services:
     image: ${APP_IMAGE:?APP_IMAGE is required}
     restart: unless-stopped
     environment:
-      DB_URL: jdbc:mysql://${DB_HOST:?DB_HOST is required}:3306/stock_single_was?rewriteBatchedStatements=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+      # cachePrepStmts부터 뒤 9개: MySQL 드라이버 권장 설정(HikariCP 문서). 문장 해석 캐시, 불필요한 세션 설정 왕복 제거(ADR 0015)
+      DB_URL: jdbc:mysql://${DB_HOST:?DB_HOST is required}:3306/stock_single_was?rewriteBatchedStatements=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&useServerPrepStmts=true&useLocalSessionState=true&elideSetAutoCommits=true&cacheResultSetMetadata=true&cacheServerConfiguration=true&maintainTimeStats=false
       DB_USER: ${DB_USER:?DB_USER is required}
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
       JAVA_TOOL_OPTIONS: "-Xmx4g -Duser.timezone=UTC"  # m7i.large(8 GiB) 기준(ADR 0012)
