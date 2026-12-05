@@ -4,7 +4,8 @@
 // SSE 수집기(loadtest/tools/SseCollector.java)가 매수 계좌 1~500에 연결해 READY가 된 뒤 실행한다.
 //
 // 기록(--log-output=file=... --log-format=raw): 주문마다 한 줄
-//   ORD <순번> <accountId> <clientOrderId> <symbol> <보낸 시각 epoch ms> <HTTP 상태, 연결 실패면 0> <응답의 orderId 또는 -> <k6 응답 시간 ms>
+//   ORD <순번> <accountId> <clientOrderId> <symbol> <보낸 시각 epoch ms> <HTTP 상태, 연결 실패면 0> <응답의 orderId 또는 -> <k6 응답 시간 ms> <k6 error_code, 없으면 0>
+//   QFAIL <조회 종류> <보낸 시각 ms(근사)> <HTTP 상태> <k6 error_code>  (실패한 조회만)
 //   START <시작 시각 epoch ms> <예열 초> <전체 길이>
 // 보낸 시각은 같은 생성기의 벽시계(Date.now())다. 수집기의 받은 시각(System.currentTimeMillis())과 같은 기준이다.
 // 판정 대상은 보낸 시각이 START + 예열 이후인 주문이다. 대조·판정은 측정 뒤 분석에서 한다(이 스크립트는 기록만 한다).
@@ -15,6 +16,7 @@ import exec from 'k6/execution';
 import { Counter } from 'k6/metrics';
 
 const BASE = __ENV.BASE_URL;
+const PREALLOC = Number(__ENV.PREALLOC || 0.2);
 const RUN = __ENV.RUN || 'r1';
 const ORDER_RATE = Number(__ENV.ORDER_RATE || 1000);
 const BALANCE_RATE = Number(__ENV.BALANCE_RATE || 4000);
@@ -35,7 +37,8 @@ function arrival(exec, rate, maxVuPerRate) {
     // 응답이 늦어지면 VU가 응답을 기다리며 묶인다. VU마다 JS 실행 환경이 있어 너무 많이 만들면 생성기 메모리가 먼저 바닥난다.
     // 그래서 최대 VU를 "평균 응답이 이만큼 늦어져도 버티는" 수준으로 두고, 그보다 느려져 VU가 모자라면 미전송(앱 응답 지연 원인)으로 센다(plan 1.7).
     // 주문: rate × 2(평균 2초), 조회: rate × 0.5(평균 0.5초). 측정 때 생성기 메모리 사용량을 함께 기록한다
-    preAllocatedVUs: Math.max(50, Math.ceil(rate / 5)), maxVUs: Math.max(200, Math.ceil(rate * maxVuPerRate)),
+    // 미리 만들어 둘 VU = 유입 × PREALLOC(기본 0.2). 실행 중 VU를 새로 만드는 동안 순간적으로 모자라 미전송이 생기면 올린다(보정 기록)
+    preAllocatedVUs: Math.max(50, Math.ceil(rate * PREALLOC)), maxVUs: Math.max(200, Math.ceil(rate * maxVuPerRate)),
   };
 }
 
@@ -60,7 +63,9 @@ export function placeBuy() {
   const clientOrderId = `q2-${RUN}-${i}`;
   const body = JSON.stringify({ clientOrderId, symbolCode: symbol, side: 'BUY', limitPrice: 1100, quantity: 1 });
   const sentMs = Date.now();
-  const res = http.post(`${BASE}/api/accounts/${account}/orders`, body, ORDER_PARAMS);
+  // 보낸 시각을 헤더로도 싣는다. 앱이 측정 설정을 켰으면 앱 진입까지의 앞단 대기(A0)를 잰다(ADR 0017)
+  const params = Object.assign({}, ORDER_PARAMS, { headers: Object.assign({}, ORDER_PARAMS.headers, { 'X-Client-Sent-Ms': String(sentMs) }) });
+  const res = http.post(`${BASE}/api/accounts/${account}/orders`, body, params);
   let orderId = '-';
   if (res.status === 202) {
     try {
@@ -71,14 +76,18 @@ export function placeBuy() {
   } else {
     ordersNot202.add(1);
   }
-  console.log(`ORD ${i} ${account} ${clientOrderId} ${symbol} ${sentMs} ${res.status} ${orderId} ${res.timings.duration.toFixed(1)}`);
+  console.log(`ORD ${i} ${account} ${clientOrderId} ${symbol} ${sentMs} ${res.status} ${orderId} ${res.timings.duration.toFixed(1)} ${res.error_code || 0}`);
 }
 
 function query(path, kind) {
   const i = exec.scenario.iterationInTest;
   const account = 1001 + (i % 1000);
   const res = http.get(`${BASE}/api/accounts/${account}/${path}`, { timeout: '5s', tags: { name: kind } });
-  if (res.status !== 200) queriesNot200.add(1, { kind });
+  if (res.status !== 200) {
+    queriesNot200.add(1, { kind });
+    // 실패한 조회만 남긴다(원인 판정용): QFAIL <종류> <보낸 시각 ms> <HTTP 상태> <k6 error_code>
+    console.log(`QFAIL ${kind} ${Date.now() - Math.round(res.timings.duration)} ${res.status} ${res.error_code || 0}`);
+  }
 }
 
 export function balance() {

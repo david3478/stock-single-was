@@ -1,0 +1,6 @@
+cd /opt/m; OUT=/opt/m/$RUN
+export MYSQL_PWD=$(aws ssm get-parameter --region ap-northeast-2 --name /stock-single-was/db-password --with-decryption --query Parameter.Value --output text)
+export MYSQL="docker run -i --rm -e MYSQL_PWD mysql:8.4 mysql -h __DB__ -ussw --default-character-set=utf8mb4"
+bash loadtest/analysis/load.sh $RUN $OUT/k6/k6-orders.log $OUT/coll < /dev/null 2>&1 | grep -v Warning
+{ echo "SET @run = '$RUN';"; cat loadtest/analysis/classify.sql loadtest/analysis/qas2.sql loadtest/analysis/checks.sql; } | $MYSQL stock_single_was 2>&1 | grep -v Warning > $OUT/analysis.txt
+grep -v "^9. 측정 끝" $OUT/analysis.txt | grep -v "^section"; echo "remaining pre-sells min: $(grep '^9. 측정 끝' $OUT/analysis.txt | awk '{print $NF}' | sort -n | head -1)"

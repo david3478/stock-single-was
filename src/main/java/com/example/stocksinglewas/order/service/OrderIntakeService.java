@@ -9,6 +9,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.example.stocksinglewas.global.exception.OrderRejectedException;
+import com.example.stocksinglewas.global.measure.OrderStageRecorder;
+import com.example.stocksinglewas.global.measure.Stage;
 import com.example.stocksinglewas.account.service.AccountService;
 import com.example.stocksinglewas.order.dao.OrderDao;
 import com.example.stocksinglewas.symbol.dao.SymbolDao;
@@ -30,6 +32,7 @@ import com.example.stocksinglewas.global.exception.OrderRejectedException.Reason
  *   <li>T1: 현금·수량 예약 + RECEIVED 주문 저장. 둘 중 하나라도 실패하면 둘 다 취소된다.</li>
  *   <li>T1 커밋 후 종목 입력 대기열로 전달한다. 전달 실패는 접수 실패가 아니다.</li>
  * </ol>
+ * 구간 측정(ADR 0017): 종목 조회 A2, 중복 조회 A3, 예약 A4, 주문 INSERT A5, T1 커밋 A6. 새로 저장한 주문에만 구간을 묶는다.
  */
 @Service
 public class OrderIntakeService {
@@ -41,9 +44,11 @@ public class OrderIntakeService {
     private final AccountService accounts;
     private final OrderDispatcher dispatcher;
     private final TransactionTemplate tx;
+    private final OrderStageRecorder recorder;
 
     public OrderIntakeService(SymbolDao symbols, OrderDao orders, AccountService accounts,
-                              OrderDispatcher dispatcher, TransactionTemplate tx) {
+                              OrderDispatcher dispatcher, TransactionTemplate tx, OrderStageRecorder recorder) {
+        this.recorder = recorder;
         this.symbols = symbols;
         this.orders = orders;
         this.accounts = accounts;
@@ -53,11 +58,14 @@ public class OrderIntakeService {
 
     /** 접수. 접수된 주문번호를 돌려준다. */
     public long receive(long accountId, PlaceOrderRequest request) {
-        if (!symbols.find(request.symbolCode()).map(Symbol::tradable).orElse(false)) {
+        boolean tradable = recorder.time(Stage.A2,
+                () -> symbols.find(request.symbolCode()).map(Symbol::tradable).orElse(false));
+        if (!tradable) {
             throw new OrderRejectedException(Reason.SYMBOL_NOT_TRADABLE,
                     "symbol " + request.symbolCode() + " is not tradable");
         }
-        Optional<Order> existing = orders.findByClientOrderId(accountId, request.clientOrderId());
+        Optional<Order> existing = recorder.time(Stage.A3,
+                () -> orders.findByClientOrderId(accountId, request.clientOrderId()));
         if (existing.isPresent()) {
             return replay(existing.get(), request);
         }
@@ -70,8 +78,14 @@ public class OrderIntakeService {
             Order winner = orders.findByClientOrderId(accountId, request.clientOrderId()).orElseThrow(() -> e);
             return replay(winner, request);
         }
+        recorder.commitSince(Stage.A6, Stage.A5);
+        recorder.committed(OrderStageRecorder.T1);
+        recorder.bindOrder(orderId, accountId, request.clientOrderId(), request.symbolCode());
 
+        // 워커가 바로 꺼내도 넣은 시각이 있도록 넣기 전에 적는다
+        recorder.enqueued(orderId);
         if (!dispatcher.dispatch(orderId, request.symbolCode())) {
+            recorder.discardQueued(orderId);
             log.warn("order {} committed but not queued for {}; it stays RECEIVED in DB",
                     orderId, request.symbolCode());
         }
@@ -80,12 +94,13 @@ public class OrderIntakeService {
 
     private long reserveAndSave(long accountId, PlaceOrderRequest request) {
         if (request.side() == Side.BUY) {
-            accounts.reserveCash(accountId, orderAmount(request));
+            long amount = orderAmount(request);
+            recorder.time(Stage.A4, () -> accounts.reserveCash(accountId, amount));
         } else {
-            accounts.reserveQuantity(accountId, request.symbolCode(), request.quantity());
+            recorder.time(Stage.A4, () -> accounts.reserveQuantity(accountId, request.symbolCode(), request.quantity()));
         }
-        return orders.insert(Order.received(accountId, request.symbolCode(), request.clientOrderId(),
-                request.side(), request.limitPrice(), request.quantity()));
+        return recorder.time(Stage.A5, () -> orders.insert(Order.received(accountId, request.symbolCode(),
+                request.clientOrderId(), request.side(), request.limitPrice(), request.quantity())));
     }
 
     private static long orderAmount(PlaceOrderRequest request) {

@@ -9,6 +9,7 @@ import exec from 'k6/execution';
 import { Counter } from 'k6/metrics';
 
 const BASE = __ENV.BASE_URL;
+const PREALLOC = Number(__ENV.PREALLOC || 0.2);
 const RUN = __ENV.RUN || 'r1';
 const RATE = Number(__ENV.RATE || 1000);
 const DURATION = __ENV.DURATION || '300s';
@@ -20,7 +21,8 @@ export const options = {
   scenarios: {
     existing: {
       executor: 'constant-arrival-rate', exec: 'place', rate: RATE, timeUnit: '1s', duration: DURATION,
-      preAllocatedVUs: Math.max(50, Math.ceil(RATE / 5)), maxVUs: Math.max(200, RATE * 2),
+      // 미리 만들어 둘 VU = 유입 × PREALLOC(기본 0.2). 순간적으로 모자라 미전송이 생기면 올린다(보정 기록)
+      preAllocatedVUs: Math.max(50, Math.ceil(RATE * PREALLOC)), maxVUs: Math.max(200, RATE * 2),
     },
   },
 };

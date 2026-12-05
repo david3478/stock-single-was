@@ -25,11 +25,12 @@ public class NotificationDao {
      */
     public List<NotificationView> findAfter(long accountId, long lastEventId, int limit) {
         return jdbc.query("""
-                SELECT id, type, payload FROM notifications
+                SELECT id, order_id, type, payload FROM notifications
                 WHERE account_id = ? AND id > ?
                 ORDER BY id
                 LIMIT ?""",
-                (rs, n) -> new NotificationView(rs.getLong("id"), rs.getString("type"), rs.getString("payload")),
+                (rs, n) -> new NotificationView(rs.getLong("id"), rs.getLong("order_id"), rs.getString("type"),
+                        rs.getString("payload")),
                 accountId, lastEventId, limit);
     }
 

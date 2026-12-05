@@ -1,0 +1,25 @@
+set -e
+OUT=/opt/m/$RUN; APP=__APP__; MON=__MON__
+rm -rf $OUT; mkdir -p $OUT/coll $OUT/k6; chmod -R 0777 $OUT
+chronyc tracking > $OUT/chrony-before.txt
+setsid nohup sar -u 1 150 > $OUT/gen-sar.txt 2>&1 < /dev/null &
+docker rm -f q2-coll >/dev/null 2>&1 || true
+docker run -d --name q2-coll --network host --ulimit nofile=65536:65536 -v /opt/m/loadtest/tools:/tools -v $OUT/coll:/out eclipse-temurin:21-jdk \
+  java /tools/SseCollector.java --base http://$APP --accounts 1-500 --out /out --duration-ms 300000 >/dev/null
+for i in $(seq 1 120); do [ -f $OUT/coll/ready ] && break; sleep 1; done
+echo "collector ready after ${i}s; k6 start $(date -u +%T)"
+docker run --rm --network host --ulimit nofile=65536:65536 -v /opt/m/loadtest/qas2:/scripts -v $OUT/k6:/out \
+  -e K6_PROMETHEUS_RW_SERVER_URL=http://$MON:9090/api/v1/write -e 'K6_PROMETHEUS_RW_TREND_STATS=p(50),p(99),max' \
+  grafana/k6:2.3.0 run -o experimental-prometheus-rw --tag testid=$RUN \
+  -e BASE_URL=http://$APP -e RUN=$RUN -e ORDER_RATE=1000 -e BALANCE_RATE=4000 -e HOLDINGS_RATE=3000 -e HISTORY_RATE=2000 -e PREALLOC=0.5 -e WARMUP_S=15 -e MEASURE_S=60 \
+  --log-output=file=/out/k6-orders.log --log-format=raw /scripts/order-latency.js > $OUT/k6-stdout.txt 2>&1 < /dev/null || echo "k6 exit $?"
+echo "k6 end $(date -u +%T)"
+sleep 15; touch $OUT/coll/stop; docker wait q2-coll >/dev/null; docker logs q2-coll > $OUT/coll-stdout.txt 2>&1; docker rm q2-coll >/dev/null
+chronyc tracking > $OUT/chrony-after.txt
+grep -E "dropped_iterations|^ *iterations|http_req_failed|http_reqs|vus_max|orders_not_202|queries_not_200|http_req_duration" $OUT/k6-stdout.txt | sed 's/µ/u/g'
+echo "K6START $(awk '/^START/{print $2; exit}' $OUT/k6/k6-orders.log)"
+echo "ORD lines: $(grep -c '^ORD ' $OUT/k6/k6-orders.log)  QFAIL: $(grep -c '^QFAIL' $OUT/k6/k6-orders.log || true)"
+awk '/^[0-9][0-9]:/ && $2=="all" && $NF ~ /^[0-9.]+$/ {u=100-$NF; if(u>2){n++; s+=u; if(u>m)m=u; if(u>=80)h++}} END{printf "gen CPU(busy secs) n=%d avg=%.1f max=%.1f secs>=80:%d\n", n, s/n, m, h}' $OUT/gen-sar.txt
+tail -1 $OUT/coll-stdout.txt; echo "collector errors: $(grep -c ',error,' $OUT/coll/markers.csv || true)"
+awk -F, 'NR>1 && $4>m{m=$4} NR>1 && $5>w{w=$5} END{print "collector max queue", m, "max wait ms", w}' $OUT/coll/stats.csv
+grep -E "System time" $OUT/chrony-before.txt $OUT/chrony-after.txt | tr -s ' '

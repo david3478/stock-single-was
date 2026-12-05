@@ -183,6 +183,81 @@ class OrderBookTest {
         assertThat(book.orders(BUY)).isEmpty();
     }
 
+    // --- unapply: 배치 확정이 실패했을 때 반영을 되돌린다 (ADR 0016) ---
+
+    @Test
+    void 반영한_계획을_되돌리면_원래_호가창으로_돌아간다() {
+        book.add(resting(1, 10, SELL, 1000, 30, 1));
+        book.add(resting(2, 11, SELL, 1000, 50, 2));
+        book.add(resting(3, 12, BUY, 900, 5, 3));
+        List<RestingOrder> sellsBefore = book.orders(SELL);
+        List<RestingOrder> buysBefore = book.orders(BUY);
+        // 1번 전량 + 2번 일부 체결, 남은 매수는 대기 등록
+        MatchPlan plan = book.plan(incoming(4, 20, BUY, 1000, 60), 4);
+        book.apply(plan);
+
+        book.unapply(plan);
+
+        assertThat(book.orders(SELL)).isEqualTo(sellsBefore);
+        assertThat(book.orders(BUY)).isEqualTo(buysBefore);
+    }
+
+    @Test
+    void 되돌린_뒤에는_같은_주문번호와_처리순번을_다시_쓸_수_있다() {
+        book.add(resting(1, 10, SELL, 1000, 30, 1));
+        MatchPlan plan = book.plan(incoming(2, 20, BUY, 1000, 50), 2);
+        book.apply(plan);
+        book.unapply(plan);
+
+        book.apply(book.plan(incoming(2, 20, BUY, 1000, 50), 2));
+
+        assertThat(book.orders(BUY)).containsExactly(resting(2, 20, BUY, 1000, 20, 2));
+        assertThat(book.orders(SELL)).isEmpty();
+    }
+
+    @Test
+    void 이어서_반영한_여러_계획을_역순으로_되돌리면_처음_상태가_된다() {
+        book.add(resting(1, 10, SELL, 1000, 30, 1));
+        List<RestingOrder> before = book.orders(SELL);
+        // 뒤 계획은 앞 계획이 남긴 잔량(20)을 본다
+        MatchPlan first = book.plan(incoming(2, 20, BUY, 1000, 10), 2);
+        book.apply(first);
+        MatchPlan second = book.plan(incoming(3, 21, BUY, 1000, 25), 3);
+        book.apply(second);
+        assertThat(second.counterparties()).singleElement()
+                .satisfies(c -> assertThat(c.before().remaining()).isEqualTo(20));
+
+        book.unapply(second);
+        book.unapply(first);
+
+        assertThat(book.orders(SELL)).isEqualTo(before);
+        assertThat(book.orders(BUY)).isEmpty();
+    }
+
+    @Test
+    void 반영되지_않은_계획은_되돌리기를_거부하고_호가창을_그대로_둔다() {
+        book.add(resting(1, 10, SELL, 1000, 30, 1));
+        MatchPlan plan = book.plan(incoming(2, 20, BUY, 1000, 10), 2);
+        List<RestingOrder> before = book.orders(SELL);
+
+        assertThatThrownBy(() -> book.unapply(plan)).isInstanceOf(IllegalStateException.class);
+        assertThat(book.orders(SELL)).isEqualTo(before);
+        assertThat(book.orders(BUY)).isEmpty();
+    }
+
+    @Test
+    void 뒤_계획을_두고_앞_계획만_되돌리려_하면_거부한다() {
+        book.add(resting(1, 10, SELL, 1000, 30, 1));
+        MatchPlan first = book.plan(incoming(2, 20, BUY, 1000, 10), 2);
+        book.apply(first);
+        MatchPlan second = book.plan(incoming(3, 21, BUY, 1000, 5), 3);
+        book.apply(second);
+        List<RestingOrder> sells = book.orders(SELL);
+
+        assertThatThrownBy(() -> book.unapply(first)).isInstanceOf(IllegalStateException.class);
+        assertThat(book.orders(SELL)).isEqualTo(sells);
+    }
+
     // --- add: 복구 시 잔여 주문 등록 ---
 
     @Test

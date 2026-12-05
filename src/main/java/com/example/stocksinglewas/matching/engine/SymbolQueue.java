@@ -1,6 +1,8 @@
 package com.example.stocksinglewas.matching.engine;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -36,6 +38,13 @@ public final class SymbolQueue {
     /** 꺼내기. 시간 안에 없으면 null. */
     public Long poll(Duration timeout) throws InterruptedException {
         return orderIds.poll(timeout.toNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    /** 지금 대기열에 있는 주문을 기다리지 않고 최대 max건 꺼낸다(배치 모으기, ADR 0016). 없으면 빈 목록. */
+    public List<Long> drain(int max) {
+        List<Long> ids = new ArrayList<>();
+        orderIds.drainTo(ids, max);
+        return ids;
     }
 
     /** 대기열에 남은 주문 수. 감시용. */

@@ -14,6 +14,10 @@ spring:
 
 server:
   port: ${SERVER_PORT:8080}
+  tomcat:
+    threads:
+      # 기본 200은 4 vCPU 이하에서 CPU를 나눠 쓰는 스레드만 늘려 처리량이 떨어졌다. 50에서 커넥션 풀 대기도 줄었다(ADR 0015)
+      max: ${TOMCAT_THREADS_MAX:50}
 
 management:
   endpoint:
@@ -27,7 +31,8 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus
+        # ordertrace: 주문별 구간 기록 내보내기·비우기(ADR 0017). 관리 포트는 Nginx가 전달하지 않는다
+        include: health,info,prometheus,ordertrace
   metrics:
     distribution:
       percentiles-histogram:
@@ -42,11 +47,21 @@ trading:
     deadlock-max-retries: 3
     deadlock-retry-delay: 10ms
     auto-start: true
+    # 체결 확정 한 번(T2)에 묶는 주문 수 상한. 대기열에 쌓인 만큼만 묶고 기다리지 않는다. 1이면 주문마다 T2(ADR 0016)
+    confirm-batch-size: ${MATCHING_CONFIRM_BATCH_SIZE:100}
   recovery:
     # 기동 복구 때 대기 주문을 한 번에 읽는 건수(EA 복구설정.주문조회건수)
     restore-batch-size: 1000
     # 체결감시 주기. 상태 불일치는 두 주기 연속 관찰될 때 경고한다(ADR 0005, 0013)
     monitor-interval: 5s
+  measure:
+    # 측정할 때만 켠다(ADR 0017). 켜면 클라이언트가 보낸 시각 헤더로 앞단 대기를 재고, 주문별 구간 시각을 메모리에 모은다.
+    # 구간 히스토그램(order.stage)은 이 설정과 상관없이 항상 기록한다
+    enabled: ${MEASURE_ENABLED:false}
+    # 주문별 기록 상한. 주문 하나에 구간 약 16개라 20만 건이면 수십 MB다
+    trace-capacity: ${MEASURE_TRACE_CAPACITY:200000}
+    # 주문별 기록을 내보낼 컨테이너 안 폴더(POST /actuator/ordertrace)
+    export-dir: ${MEASURE_EXPORT_DIR:/tmp}
   query:
     default-page-size: 20
     max-page-size: 100

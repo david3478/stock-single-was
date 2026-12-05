@@ -1,0 +1,15 @@
+set -e; cd /opt/stock
+sed -i "s/^CONFIRM_BATCH_SIZE=.*/CONFIRM_BATCH_SIZE=$BATCH/" .env
+. ./.env
+export MYSQL_PWD=$(aws ssm get-parameter --region ap-northeast-2 --name /stock-single-was/db-password --with-decryption --query Parameter.Value --output text)
+M="docker run -i --rm -e MYSQL_PWD mysql:8.4 mysql -h $DB_HOST -ussw --default-character-set=utf8mb4 stock_single_was"
+docker compose stop app >/dev/null 2>&1
+$M < /opt/m/scripts/seed/measure-seed.sql
+for i in 01 02 03 04 05 06 07 08 09 10; do { echo "SET @sym = 'SYM$i', @n = 9000;"; cat /opt/m/scripts/seed/pre-sells.sql; } | $M -N >/dev/null; done
+echo "pre-sells OPEN: $($M -N -e "SELECT COUNT(*) FROM orders WHERE status='OPEN'" </dev/null)"
+s=$(date +%s%3N); docker compose up -d app >/dev/null 2>&1
+for i in $(seq 1 240); do [ "$(docker inspect -f '{{.State.Health.Status}}' $(docker compose ps -q app))" = healthy ] && break; sleep 0.5; done
+A=$(docker compose ps -q app)
+echo "healthy after $(( $(date +%s%3N) - s ))ms; batch=$(docker exec $A printenv MATCHING_CONFIRM_BATCH_SIZE </dev/null) measure=$(docker exec $A printenv MEASURE_ENABLED </dev/null) image=$(docker inspect -f '{{.Config.Image}}' $A | sed 's/.*://')"
+docker compose logs --since 2m app 2>&1 | grep -o 'startup recovery done.*' | tail -1
+chronyc tracking | grep -E "System time|Last offset" | tr -s ' ' | tr '\n' ';'; echo

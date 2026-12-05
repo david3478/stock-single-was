@@ -36,8 +36,11 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import com.example.stocksinglewas.account.dao.AccountDao;
+import com.example.stocksinglewas.global.config.MeasureProperties;
 import com.example.stocksinglewas.global.config.NotificationProperties;
 import com.example.stocksinglewas.global.exception.NotFoundException;
+import com.example.stocksinglewas.global.measure.OrderStageRecorder;
+import com.example.stocksinglewas.global.measure.Stage;
 import com.example.stocksinglewas.notification.dao.NotificationDao;
 import com.example.stocksinglewas.notification.dto.NotificationView;
 import com.example.stocksinglewas.query.dto.BalanceResponse;
@@ -63,6 +66,7 @@ class NotificationPushServiceTest {
     SimpleMeterRegistry meters;
     SseEmitterRegistry registry;
     NotificationPushService service;
+    OrderStageRecorder recorder;
 
     @BeforeEach
     void setUp() {
@@ -88,12 +92,13 @@ class NotificationPushServiceTest {
             emitters.add(e);
             return e;
         }, PROPS.reconnectTime());
-        service = new NotificationPushService(registry, dao, accounts, executor, PROPS, meters);
+        recorder = new OrderStageRecorder(meters, new MeasureProperties(false, 10));
+        service = new NotificationPushService(registry, dao, accounts, executor, PROPS, meters, recorder);
     }
 
     void stored(long... ids) {
         for (long id : ids) {
-            store.add(new NotificationView(id, "ORDER_OPEN", "{\"orderId\":" + id + "}"));
+            store.add(new NotificationView(id, id, "ORDER_OPEN", "{\"orderId\":" + id + "}"));
         }
     }
 
@@ -102,6 +107,37 @@ class NotificationPushServiceTest {
     }
 
     // --- 구독 ---
+
+    // --- 구간 측정(ADR 0017) ---
+
+    long stageCount(Stage stage) {
+        return meters.get("order.stage").tag("stage", stage.name()).timer().count();
+    }
+
+    @Test
+    void 신호를_받아_보낸_알림은_송신_대기와_알림_조회와_SSE_쓰기를_기록한다() {
+        service.subscribe(ACCOUNT, null);
+        executor.runAll();
+        stored(1, 2);
+
+        service.signal(List.of(ACCOUNT));
+        executor.runAll();
+
+        assertThat(stageCount(Stage.D1)).isEqualTo(2);
+        assertThat(stageCount(Stage.D2)).isEqualTo(2);
+        assertThat(stageCount(Stage.D3)).isEqualTo(2);
+    }
+
+    @Test
+    void 신호_없이_보낸_재전송은_송신_대기를_기록하지_않는다() {
+        stored(1, 2);
+
+        service.subscribe(ACCOUNT, 0L);
+        executor.runAll();
+
+        assertThat(stageCount(Stage.D1)).isZero();
+        assertThat(stageCount(Stage.D3)).isEqualTo(2);
+    }
 
     @Test
     void 마지막_번호를_주고_구독하면_그_다음_알림부터_보낸다() {

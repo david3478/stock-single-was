@@ -1,0 +1,19 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prom
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      # 수집 간격과 맞춘다. $__rate_interval이 이 값의 4배(20초)가 된다
+      timeInterval: 5s
+  # 측정 뒤 계산한 E2E만 담은 저장소(e2e-backfill.sh)
+  - name: E2E (측정 후 계산)
+    uid: prom-e2e
+    type: prometheus
+    access: proxy
+    url: http://prometheus-e2e:9090
+    jsonData:
+      timeInterval: 1s
